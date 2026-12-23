@@ -14,6 +14,7 @@ export const state = {
   saveError: null,
   modelLists: {}, // provider id -> model ids from "Hae mallit"
   library: { refs: [], kinds: {} }, // reference library ("Viitteet")
+  view: "scenes", // centre panel: "scenes" or "plan" (production plan)
 };
 
 let refreshHook = () => {};
@@ -64,6 +65,9 @@ export function busy(project = state.project) {
   for (const a of Object.values(project.assets ?? {})) {
     for (const list of [a.images, a.videos, a.audio]) if ((list ?? []).some((x) => x.status === "queued" || x.status === "running")) return true;
   }
+  const sm = project.soundtrackMedia;
+  const live = (x) => x.status === "queued" || x.status === "running";
+  if (sm && [...(sm.music ?? []), ...Object.values(sm.effects ?? {}).flat()].some(live)) return true;
   return (project.exports ?? []).some((e) => e.status === "running");
 }
 
@@ -119,7 +123,7 @@ const saveScript = debounce(async () => {
     state.scriptDirty = true;
     state.saveError = err.message;
   }
-  refresh("status", "timeline");
+  refresh("status", "timeline", ...(state.view === "plan" ? ["storyboard"] : []));
 }, 700);
 
 export function editScript(mutator, regions = ["storyboard", "timeline"]) {
@@ -188,6 +192,30 @@ export async function start(promise, okMessage) {
   } catch (err) {
     toast(err.message, "error");
     return null;
+  }
+}
+
+export const money = (usd) => (usd === null || usd === undefined ? "hinta ei tiedossa" : `≈ $${usd.toFixed(2)}`);
+
+/**
+ * Starts a batch (missing images, clips, voices). Asks the server first what it would start;
+ * anything that costs money runs only after the user confirms the estimate.
+ */
+export async function runBatch({ onlyApproved = false } = {}) {
+  const p = state.project;
+  try {
+    await flushSaves();
+    const kinds = ["image", "video", "audio"];
+    const plan = await api.generateAll(p.id, { kinds, onlyApproved, dryRun: true });
+    if (!plan.jobs) return toast(onlyApproved ? "Tarkistetuilla kohtauksilla ei ole puuttuvia osia." : "Ei puuttuvia osia.");
+    const parts = [plan.images && `${plan.images} kuvaa`, plan.videos && `${plan.videos} klippiä`, plan.audio && `${plan.audio} ääntä`].filter(Boolean).join(", ");
+    if (plan.paid) {
+      const unknown = plan.unknownCost ? ` + ${plan.unknownCost} työtä, joiden hintaa ei tiedetä` : "";
+      if (!confirm(`Tämä käynnistää ${parts} maksullisilla API-pinnoilla.\n\nArvio: $${plan.total.toFixed(2)}${unknown}.\n\nJatketaanko?`)) return;
+    }
+    await start(() => api.generateAll(p.id, { kinds, onlyApproved, confirmCost: plan.paid }), `Jonossa: ${parts}`);
+  } catch (err) {
+    toast(err.message, "error");
   }
 }
 

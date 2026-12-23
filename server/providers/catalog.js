@@ -35,6 +35,8 @@ export const PROVIDERS = [
         extend: { models: ["mock-kenburns"], maxAdd: 10, maxInput: 30 },
       },
       audio: { models: ["mock-tone"] },
+      music: { models: ["mock-chords"] },
+      sfx: { models: ["mock-sweep"] },
     },
   },
   {
@@ -190,9 +192,18 @@ export const PROVIDERS = [
     name: "ElevenLabs",
     envKey: "ELEVENLABS_API_KEY",
     keyUrl: "https://elevenlabs.io/app/settings/api-keys",
-    note: "Luonnollinen monikielinen kertojaääni (myös suomi). Ääni-ID kirjoitetaan Ääni-kenttään.",
+    note: "Kertojaääni (ääni-ID Ääni-kenttään), hahmojen repliikit, taustamusiikki osioittain ja ääniefektit. Hinnat api-hinnastosta 2026-12-23: puhe $0.08/1000 merkkiä (Flash $0.04), musiikki $0.15/min, efektit $0.12/min; tilauksen merkkikiintiö kuluu ensin.",
     kinds: {
-      audio: { models: ["eleven_multilingual_v2", "eleven_flash_v2_5"], voices: ["21m00Tcm4TlvDq8ikWAM"] },
+      // George (premade) as the default: older tutorial voices are retired and fail.
+      audio: {
+        models: ["eleven_v4", "eleven_v3", "eleven_multilingual_v2", "eleven_flash_v2_5"],
+        voices: ["JBFqnCBsd6RMkjVDRZzb"],
+        pricePerKChars: { eleven_v4: 0.08, eleven_v3: 0.08, eleven_multilingual_v2: 0.08, eleven_flash_v2_5: 0.04 },
+      },
+      // music_v2_5 is current; music_v1 is removed on 2027-01-31. The v2 price per minute was not
+      // published in the docs read on 2026-12-23: the v1 rate is used as the estimate.
+      music: { models: ["music_v2_5", "music_v2", "music_v1"], pricePerSecond: { music_v2_5: 0.15 / 60, music_v2: 0.15 / 60, music_v1: 0.15 / 60 } },
+      sfx: { models: ["eleven_text_to_sound_v2", "eleven_text_to_sound_v3"], pricePerSecond: { eleven_text_to_sound_v2: 0.12 / 60, eleven_text_to_sound_v3: 0.12 / 60 } },
     },
   },
   {
@@ -250,11 +261,12 @@ export function provider(id) {
 }
 
 /** Rough cost estimate in USD, or null when the price is not known. */
-export function estimateCost(providerId, kind, model, { seconds = 0 } = {}) {
+export function estimateCost(providerId, kind, model, { seconds = 0, chars = 0 } = {}) {
   const k = PROVIDERS.find((x) => x.id === providerId)?.kinds?.[kind];
   if (!k) return null;
   if (providerId === "mock") return 0;
   if (kind === "image" && k.pricePerImage?.[model] !== undefined) return k.pricePerImage[model];
-  if (kind === "video" && k.pricePerSecond?.[model] !== undefined) return k.pricePerSecond[model] * seconds;
+  if (["video", "music", "sfx"].includes(kind) && k.pricePerSecond?.[model] !== undefined) return k.pricePerSecond[model] * seconds;
+  if (kind === "audio" && k.pricePerKChars?.[model] !== undefined) return (k.pricePerKChars[model] * chars) / 1000;
   return null;
 }

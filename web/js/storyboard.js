@@ -1,7 +1,8 @@
 // Storyboard: write the script, then edit scenes as rows (order, length, text).
 import { api, fileUrl } from "./api.js";
 import { h, timecode } from "./dom.js";
-import { assets, editScript, providerById, sceneRefs, scenes, select, start, state } from "./state.js";
+import { assets, editScript, providerById, refresh, runBatch, sceneRefs, scenes, select, start, state } from "./state.js";
+import { renderPlan } from "./plan.js";
 import { refThumb } from "./refs.js";
 
 const STATUS_WORD = { queued: "jonossa", running: "työssä", done: "valmis", error: "virhe" };
@@ -58,12 +59,24 @@ function scriptHeader() {
               type: "button",
               class: "btn",
               disabled: running,
-              onclick: () => start(() => api.generateAll(p.id, ["image", "video", "audio"]), "Puuttuvat kuvat, klipit ja äänet jonossa"),
+              onclick: () => runBatch(),
             },
             "Tuota kaikki puuttuvat",
           )
         : null,
     ),
+    hasScript
+      ? h(
+          "div",
+          { class: "view-switch", role: "group", "aria-label": "Näkymä" },
+          [
+            ["scenes", "Kohtaukset"],
+            ["plan", "Tuotantosuunnitelma"],
+          ].map(([id, label]) =>
+            h("button", { type: "button", class: `btn small ${state.view === id ? "on" : "ghost"}`, "aria-pressed": String(state.view === id), onclick: () => ((state.view = id), refresh("storyboard")) }, label),
+          ),
+        )
+      : null,
     st?.state === "error" ? h("p", { class: "error-line", role: "alert" }, `Käsikirjoitus epäonnistui: ${st.error}`) : null,
     !p.story.trim() ? h("p", { class: "muted" }, "Kirjoita ensin tarina vasemmalle.") : null,
   );
@@ -156,6 +169,7 @@ function sceneRow(s, i, t0) {
             type: "number",
             min: 1,
             max: 60,
+            step: 0.01,
             "data-focus": `sec-${s.id}`,
             "aria-label": `Kohtauksen ${i + 1} kesto sekunteina`,
             value: s.seconds,
@@ -173,6 +187,34 @@ function sceneRow(s, i, t0) {
           ? h("label", {}, h("span", {}, "Kertoja"), h("input", { "data-focus": `n-${s.id}`, value: s.narration, oninput: (e) => editScript((x) => (x.scenes[i].narration = e.target.value), []) }))
           : null,
         s.caption ? h("label", {}, h("span", {}, "Teksti"), h("input", { "data-focus": `c-${s.id}`, value: s.caption, oninput: (e) => editScript((x) => (x.scenes[i].caption = e.target.value), []) })) : null,
+        h(
+          "details",
+          { class: "scene-titlecard", open: Boolean(s.titleCard?.text) },
+          h("summary", {}, "Räjähtävä teksti"),
+          h("textarea", {
+            rows: 2,
+            "data-focus": `tc-${s.id}`,
+            "aria-label": `Kohtauksen ${i + 1} räjähtävä teksti, rivi kerrallaan`,
+            placeholder: "Teksti kasvaa esiin valon välähdyksestä, esim. ilotulituksesta. Rivi kerrallaan.",
+            value: s.titleCard?.text ?? "",
+            oninput: (e) => editScript((x) => (x.scenes[i].titleCard = { ...(x.scenes[i].titleCard ?? {}), text: e.target.value }), []),
+          }),
+          h(
+            "label",
+            {},
+            h("span", {}, "Alkaa (s)"),
+            h("input", {
+              type: "number",
+              min: 0,
+              max: 60,
+              step: 0.1,
+              "data-focus": `tca-${s.id}`,
+              "aria-label": `Kohtauksen ${i + 1} räjähtävä teksti alkaa, sekuntia kohtauksen alusta`,
+              value: s.titleCard?.at ?? 0,
+              oninput: (e) => editScript((x) => (x.scenes[i].titleCard = { ...(x.scenes[i].titleCard ?? {}), at: Math.max(0, Number(e.target.value) || 0) }), []),
+            }),
+          ),
+        ),
       ),
       s.dialogue?.length ? h("div", { class: "dialogue" }, s.dialogue.map((d) => h("div", {}, h("b", {}, `${d.speaker}: `), d.line))) : null,
       h("div", { class: "scene-refs", dataset: { refsFor: s.id } }, refLine(s)),
@@ -226,6 +268,10 @@ export function renderStoryboard() {
         h("ol", {}, h("li", {}, "Kirjoita tarina ja valitse esivalinnat (Brief)."), h("li", {}, "Valitse API-pinnat: kuka kirjoittaa, piirtää, animoi ja puhuu."), h("li", {}, "Paina Kirjoita käsikirjoitus. Testitila toimii ilman avaimia.")),
       ),
     );
+    return parts;
+  }
+  if (state.view === "plan") {
+    parts.push(renderPlan());
     return parts;
   }
   parts.push(scriptMeta());

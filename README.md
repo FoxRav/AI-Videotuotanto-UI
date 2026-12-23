@@ -45,6 +45,69 @@ ympäristömuuttujiin) ja paina sovelluksessa **API-avaimet → Lataa .env uudel
    omalla kehotteella. Valitse paras versio *Käytä tätä*.
 5. **Esikatsele** ja **Vie MP4** alareunan aikajanalta.
 
+### Tuotantosuunnitelma ennen maksullisia ajoja
+
+Käsikirjoituksen yläpuolelta **Tuotantosuunnitelma** näyttää jokaisesta kohtauksesta sen, mitä
+API-pinnalle oikeasti lähtee: kuvaus, liike, kamera, repliikit, viitteet, avainkuvan ja videon
+kehote, moottori ja hinta-arvio, sekä koko videon arvion. Kehotteita voi muokata (tallentuvat
+kohtaukseen, *Palauta automaattinen* palauttaa). Merkitse käydyt kohtaukset **Tarkistettu** ja
+tuota vain ne: **Tuota tarkistetut**. Jokainen maksullinen erä näyttää arvion ja kysyy ensin;
+palvelin hylkää vahvistamattoman erän.
+
+### Ääniraita: taustamusiikki ja efektit
+
+Tuotantosuunnitelman **Ääniraita**-osiossa taustamusiikki jaetaan osioihin, jotka alkavat
+valitusta kohtauksesta; osion kesto seuraa kohtausten kestoja. Jokaiselle osiolle annetaan oma
+tyyli, koko kappaleelle yhteinen tyyli ja vältettävät asiat. Ääniefektit sijoitetaan
+kohtaukseen (alkuhetki ja kesto). Moottori on testitila (ilmainen) tai ElevenLabs Music +
+Sound Effects (`ELEVENLABS_API_KEY` tiedostoon `.env`). Vienti miksaa musiikin elokuvan alle,
+hiljentää sen puheen alla ja lisää efektit oikeille kohdille. Kun ääniraita on päällä,
+videomallia pyydetään jättämään oma musiikkinsa pois.
+
+### Oma ääni repliikkeihin
+
+Tuotantosuunnitelman repliikin alla on **Liitä oma ääni**: valitse äänitys (WAV, MP3, M4A,
+FLAC, OGG). Ohjelma siistii sen kevyesti (huminan ja hälyn poisto, tasainen voimakkuus,
+hiljaisuudet päistä pois) ja säilyttää alkuperäisen. Äänen voi kuunnella, vaihtaa tai poistaa.
+Viennissä repliikit soivat kohtauksessa peräkkäin, musiikki hiljenee niiden alla ja videoklipin
+oma puhe vaimennetaan. Äänitä 48 kHz monona ilman efektejä, 3 s hiljaisuus alkuun.
+
+### Musiikki puheen alla
+
+Ääniraidan **Musiikki puheen alla** -valinta: **Väistää selvästi** (puhe edellä),
+**Väistää vähän** (musiikki pääosassa, kuin laulussa) tai **Ei väistä**. Repliikin alun voi
+kiinnittää sekunteihin kohtauksen alusta (`at`), esimerkiksi musiikin iskulle.
+
+### Puheen tila
+
+Kohtauksen **Puheen tila** (tuotantosuunnitelman repliikkien kohdalla) sijoittaa kaikki kohtauksen
+äänet samaan tilaan viennissä: **Tupa** (lyhyt, pehmeä huonekaiku) tai **Bittiavaruus**
+(laaja, pitkä ja hento kaiku, vahvemmassa myös hienoinen kaksoisääni). Ääni itse pysyy
+ennallaan; kaiku on selvästi puheen alla.
+
+### Hahmojen äänet
+
+Tuotantosuunnitelman **Hahmojen äänet** -osiossa jokaiselle hahmolle valitaan puhemoottori
+(ElevenLabs tai ilmainen testitila), ääni, malli, digitaalinen sävy ja paikka stereokuvassa.
+**Luo hahmojen äänet** näyttää ensin merkkimäärän ja hinta-arvion. Sävyn voi vaihtaa jälkikäteen
+ilmaiseksi (**Päivitä sävy**), koska alkuperäinen otto säilyy. Yhteishuudossa (puhuja ”Kaikki
+yhdessä”) hahmot sanovat lauseen oman äänityksesi alla ja lopettavat samaan aikaan.
+
+### Omat äänitykset viennissä
+
+Hahmojen äänet -osion **Omat äänitykset viennissä** -valinta **Studiokäsittely** kirkastaa omat
+äänityksesi viennissä: vähän mutaa pois, tasainen voimakkuus ja puuttuva kirkkaus ja ilmavuus
+äänen omista yläsävelistä (sävelkorkeus ei muutu). Jokainen otto saa omat säätönsä. Puhelimen tai
+Bluetooth-kuulokkeiden mikrofoni äänittää vain noin 8 kHz:iin asti; parhaan tuloksen saa
+äänittämällä puhelimen sanelusovelluksella tai USB-mikrofonilla.
+
+### Räjähtävä teksti ja loppu
+
+Kohtauskortin **Räjähtävä teksti** piirtää tekstin (rivi kerrallaan), joka kasvaa esiin
+lämpimästä valon välähdyksestä annetulla hetkellä kohtauksen alusta, esimerkiksi ilotulituksen
+poksahdukseen, ja jää näkyviin. Käsikirjoituksen `fadeOut` (sekuntia) tummentaa kuvan ja äänen
+loppuun. Kohtausten pituudet voi antaa sadasosina, jolloin leikkaukset osuvat musiikin iskuille.
+
 ### Viitteet ja muokkaus
 
 - **Viitteet**-välilehti on yhteinen viitevarasto kaikille projekteille. Lisää kuva (esim.

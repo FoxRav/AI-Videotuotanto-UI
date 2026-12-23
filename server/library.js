@@ -9,7 +9,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { DATA_DIR } from "./env.js";
 import { writeAtomic } from "./store.js";
-import { mediaKind, posterFrame, probeDuration, toMp4, ffmpegAvailable } from "./media.js";
+import { ffmpeg, mediaKind, posterFrame, probeDuration, toMp4, ffmpegAvailable } from "./media.js";
 
 const LIB = path.join(DATA_DIR, "library");
 const MEDIA = path.join(LIB, "media");
@@ -178,6 +178,19 @@ export async function addMedia(id, buffer, mime) {
   });
 }
 
+/** Sets what one picture of a reference shows ("right palm tattoo"), sent with it to inference. */
+export async function setCaption(id, file, caption) {
+  return change((lib) => {
+    const ref = lib.refs.find((r) => r.id === id);
+    if (!ref) throw fail(404, "viitettä ei löydy");
+    const m = ref.media.find((x) => x.file === file);
+    if (!m) throw fail(404, "tiedostoa ei löydy");
+    m.caption = String(caption ?? "").trim().slice(0, 300);
+    ref.updatedAt = new Date().toISOString();
+    return ref;
+  });
+}
+
 export async function removeMedia(id, file) {
   const entry = await change((lib) => {
     const ref = lib.refs.find((r) => r.id === id);
@@ -187,7 +200,8 @@ export async function removeMedia(id, file) {
     ref.updatedAt = new Date().toISOString();
     return ref.media.splice(i, 1)[0];
   });
-  for (const f of [entry.file, entry.poster]) if (f) await fsp.rm(mediaPath(f), { force: true });
+  const sendCopy = `${path.basename(entry.file, path.extname(entry.file))}-send.jpg`;
+  for (const f of [entry.file, entry.poster, sendCopy]) if (f) await fsp.rm(mediaPath(f), { force: true });
   return get(id);
 }
 
@@ -238,23 +252,55 @@ export function tagOf(name) {
  * Loads the pictures of references for inference: up to 3 images of a person, 1 of anything
  * else; a video reference lends its poster frame. → [{ name, tag, kind, description, images }]
  */
+const SEND_MAX_BYTES = 1_200_000;
+const SEND_MAX_SIDE = 1536;
+
+/**
+ * The picture as sent to a provider: a large photo is shrunk once to SEND_MAX_SIDE px (cached
+ * beside it as <stem>-send.jpg) so several references fit in one request. Without ffmpeg, or
+ * if shrinking fails, the original is sent.
+ */
+async function sendable(file) {
+  const full = mediaPath(file);
+  const stat = await fsp.stat(full);
+  if (stat.size <= SEND_MAX_BYTES) return fsp.readFile(full);
+  const small = path.join(MEDIA, `${path.basename(file, path.extname(file))}-send.jpg`);
+  try {
+    const s = await fsp.stat(small);
+    if (s.mtimeMs >= stat.mtimeMs) return fsp.readFile(small);
+  } catch {
+    /* not made yet */
+  }
+  try {
+    const scale = `scale='if(gt(iw,ih),min(${SEND_MAX_SIDE},iw),-2)':'if(gt(iw,ih),-2,min(${SEND_MAX_SIDE},ih))'`;
+    await ffmpeg(["-i", full, "-vf", scale, "-q:v", "3", small]);
+    return fsp.readFile(small);
+  } catch {
+    return fsp.readFile(full);
+  }
+}
+
 export async function loadForInference(refs) {
   const out = [];
   for (const r of refs) {
-    const per = r.kind === "person" ? 3 : 1;
+    // A person needs several angles (and e.g. tattoos); the provider's own input limit cuts
+    // the list later, so the most important pictures go first in the library.
+    const per = r.kind === "person" ? MAX_IMAGES_PER_REF : 1;
     const files = [
-      ...r.media.filter((m) => m.type === "image").map((m) => m.file),
-      ...r.media.filter((m) => m.type === "video" && m.poster).map((m) => m.poster),
+      ...r.media.filter((m) => m.type === "image").map((m) => ({ file: m.file, caption: m.caption ?? "" })),
+      ...r.media.filter((m) => m.type === "video" && m.poster).map((m) => ({ file: m.poster, caption: m.caption ?? "" })),
     ].slice(0, per);
     const images = [];
+    const captions = [];
     for (const f of files) {
       try {
-        images.push(await fsp.readFile(mediaPath(f)));
+        images.push(await sendable(f.file));
+        captions.push(f.caption);
       } catch {
         /* missing file: skip */
       }
     }
-    out.push({ name: r.name, tag: tagOf(r.name), kind: r.kind, description: r.description, images });
+    out.push({ name: r.name, tag: tagOf(r.name), kind: r.kind, description: r.description, images, captions });
   }
   return out;
 }

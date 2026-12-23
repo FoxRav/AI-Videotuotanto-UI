@@ -160,3 +160,20 @@ test("reference pictures are packed within the provider limit and named in the p
   assert.deepEqual(pack.dropped, ["auto"]);
   assert.equal(tagNames("henkilö1 ajaa autoa ja auto:n ovi", refs), "@henkilo1 ajaa autoa ja @auto:n ovi");
 });
+
+test("packInputs lists what each captioned reference picture shows", async () => {
+  const { packInputs } = await import("../server/providers/refs.js");
+  const png = Buffer.from("x");
+  const { images, note } = packInputs({
+    refs: [{ name: "henkilö1", kind: "person", description: "", images: [png, png, png], captions: ["face", "right palm tattoo", ""] }],
+    max: 2,
+    label: (i) => `<IMAGE_${i}>`,
+  });
+  assert.equal(images.length, 2);
+  assert.match(note, /- <IMAGE_0>: face/);
+  assert.match(note, /- <IMAGE_1>: right palm tattoo/);
+  assert.doesNotMatch(note, /IMAGE_2/);
+  // Without captions the old one-line form stays.
+  const plain = packInputs({ refs: [{ name: "auto", kind: "object", description: "", images: [png] }], max: 3 });
+  assert.match(plain.note, /image 1 shows "auto"/);
+});

@@ -14,12 +14,16 @@ async function openaiSpeech({ model, voice, text, instructions }) {
   return { buffer, ext: "mp3" };
 }
 
-async function elevenSpeech({ model, voice, text }) {
+async function elevenSpeech({ model, voice, text, language, stability }) {
   if (!voice) throw new ProviderError("ElevenLabs", "ääni-ID puuttuu");
+  const json = { text, model_id: model };
+  // language_code steers pronunciation; eleven_multilingual_v2 does not take it.
+  if (language && model !== "eleven_multilingual_v2") json.language_code = language;
+  if (stability !== undefined) json.voice_settings = { stability, similarity_boost: 0.75 };
   const buffer = await requestBuffer(
     "ElevenLabs",
     `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voice)}?output_format=mp3_44100_128`,
-    { headers: { "xi-api-key": key("elevenlabs"), Accept: "audio/mpeg" }, json: { text, model_id: model } },
+    { headers: { "xi-api-key": key("elevenlabs"), Accept: "audio/mpeg" }, json },
   );
   return { buffer, ext: "mp3" };
 }

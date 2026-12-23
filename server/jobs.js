@@ -14,6 +14,9 @@ import { has } from "./presets.js";
 import * as store from "./store.js";
 import { probeDuration, toMp4 } from "./media.js";
 import * as library from "./library.js";
+import * as soundtrack from "./soundtrack.js";
+import { voicePlan } from "./aivoices.js";
+import { generateEffect, generateMusic } from "./providers/music.js";
 
 const LIMIT = Number(env("MAX_PARALLEL_JOBS", "3"));
 let running = 0;
@@ -133,7 +136,8 @@ export async function startImage(projectId, sceneId, { provider, model, prompt, 
     if (!source) throw fail(400, "Valitse ensin muokattava kuva.");
     if (!prompt?.trim()) throw fail(400, "Kirjoita muutosohje.");
   }
-  const finalPrompt = prompt?.trim() || imagePrompt(p, scene);
+  // Order: prompt sent with this request → the scene's saved prompt → automatic.
+  const finalPrompt = prompt?.trim() || (op === "generate" && scene.prompts?.image?.trim()) || imagePrompt(p, scene);
   const { names, refs } = await refsFor(scene);
   const item = {
     id: store.newId("i"),
@@ -197,7 +201,7 @@ export async function startVideo(projectId, sceneId, body) {
   if (p.presets.mode === "image2video" && !image && provider !== "mock") {
     throw fail(400, "Tee ensin kohtauksen avainkuva (tuotantotapa: kuva → video).");
   }
-  const finalPrompt = prompt?.trim() || videoPrompt(p, scene, { fromImage: Boolean(image) });
+  const finalPrompt = prompt?.trim() || scene.prompts?.video?.trim() || videoPrompt(p, scene, { fromImage: Boolean(image) });
   const seconds = scene.seconds;
   const { names, refs } = await refsFor(scene);
   const item = {
@@ -324,36 +328,108 @@ export async function startAudio(projectId, sceneId, { provider, model, voice, t
   });
 }
 
-/** Queues the missing pieces for every scene: images, then videos, then narration. */
-export async function startAll(projectId, { kinds = ["image", "video", "audio"] } = {}) {
+/** True for anything that costs money (every provider except the test mode). */
+const paid = (providerId) => providerId !== "mock";
+
+/**
+ * The production plan: for each scene, the exact prompts that will be sent (saved or
+ * automatic), the references, the engines and an estimated cost. Nothing is started.
+ */
+export function productionPlan(p) {
+  const mode = p.presets.mode;
+  const scenes = (p.script?.scenes ?? []).map((scene) => {
+    const refs = library.sceneRefs(scene).map((x) => ({ id: x.ref.id, name: x.ref.name, auto: x.auto, pictures: x.ref.media.length }));
+    const autoImage = imagePrompt(p, scene);
+    const autoVideo = videoPrompt(p, scene, { fromImage: mode === "image2video" });
+    const image = mode === "text2video" ? [] : p.providers.image.map((c) => ({ ...c, cost: estimateCost(c.provider, "image", c.model), paid: paid(c.provider) }));
+    const video = mode === "stills" ? [] : p.providers.video.map((c) => ({ ...c, cost: estimateCost(c.provider, "video", c.model, { seconds: scene.seconds }), paid: paid(c.provider) }));
+    const all = [...image, ...video];
+    return {
+      id: scene.id,
+      included: scene.include !== false,
+      approved: Boolean(scene.approved),
+      seconds: scene.seconds,
+      refs,
+      prompts: {
+        image: { auto: autoImage, saved: scene.prompts?.image ?? "", effective: scene.prompts?.image?.trim() || autoImage },
+        video: { auto: autoVideo, saved: scene.prompts?.video ?? "", effective: scene.prompts?.video?.trim() || autoVideo },
+      },
+      image,
+      video,
+      cost: all.reduce((sum, x) => sum + (x.cost ?? 0), 0),
+      unknownCost: all.filter((x) => x.paid && x.cost === null).length,
+    };
+  });
+  const counted = scenes.filter((s) => s.included);
+  return {
+    soundtrack: soundtrack.soundtrackPlan(p),
+    voices: voicePlan(p),
+    scenes,
+    total: counted.reduce((sum, s) => sum + s.cost, 0),
+    unknownCost: counted.reduce((n, s) => n + s.unknownCost, 0),
+    approved: counted.filter((s) => s.approved).length,
+    included: counted.length,
+  };
+}
+
+/**
+ * Queues the missing pieces: images, then videos, then narration. Skips scenes left out of
+ * the export; `onlyApproved` limits it to scenes marked checked. `dryRun` returns what would
+ * start and its estimated cost without starting anything.
+ */
+export async function startAll(projectId, { kinds = ["image", "video", "audio"], onlyApproved = false, dryRun = false, confirmCost = false } = {}) {
   const p = await store.read(projectId);
   if (!p.script) throw Object.assign(new Error("Tee ensin käsikirjoitus."), { status: 400 });
-  const started = [];
   const pr = p.providers;
-  for (const scene of p.script.scenes) {
+  const targets = p.script.scenes.filter((s) => s.include !== false && (!onlyApproved || s.approved));
+  const hasDone = (list) => (list ?? []).some((x) => x.status !== "error");
+  const planned = [];
+  for (const scene of targets) {
     const a = p.assets[scene.id] ?? { images: [], videos: [], audio: [], selected: {} };
-    const hasDone = (list) => list.some((x) => x.status !== "error");
     if (kinds.includes("image") && p.presets.mode !== "text2video" && !hasDone(a.images)) {
-      for (const c of pr.image) started.push(await startImage(projectId, scene.id, c));
+      for (const c of pr.image) planned.push({ sceneId: scene.id, kind: "image", ...c, cost: estimateCost(c.provider, "image", c.model) });
+    }
+    if (kinds.includes("video") && p.presets.mode !== "stills" && !hasDone(a.videos)) {
+      for (const c of pr.video) planned.push({ sceneId: scene.id, kind: "video", ...c, cost: estimateCost(c.provider, "video", c.model, { seconds: scene.seconds }) });
     }
     if (kinds.includes("audio") && has(p.presets, "sound", "narration") && narrationText(scene) && !hasDone(a.audio)) {
-      started.push(await startAudio(projectId, scene.id, pr.audio));
+      planned.push({ sceneId: scene.id, kind: "audio", ...pr.audio, cost: estimateCost(pr.audio.provider, "audio", pr.audio.model) });
     }
   }
-  if (kinds.includes("video") && p.presets.mode !== "stills") {
-    // Video waits for the keyframes in image→video mode: started by startVideosWhenReady.
-    started.push(...(await startVideosWhenReady(projectId)));
+  const summary = {
+    jobs: planned.length,
+    images: planned.filter((x) => x.kind === "image").length,
+    videos: planned.filter((x) => x.kind === "video").length,
+    audio: planned.filter((x) => x.kind === "audio").length,
+    total: planned.reduce((sum, x) => sum + (x.cost ?? 0), 0),
+    paid: planned.some((x) => paid(x.provider)),
+    unknownCost: planned.filter((x) => paid(x.provider) && x.cost === null).length,
+  };
+  if (dryRun) return { ...summary, started: [] };
+  // A batch that costs money starts only after the user has seen the estimate (dryRun) and confirmed.
+  if (summary.paid && !confirmCost) {
+    throw Object.assign(new Error(`Erä maksaa arviolta $${summary.total.toFixed(2)}: vahvista kustannus ensin.`), { status: 409 });
   }
-  return started;
+  const started = [];
+  for (const job of planned) {
+    if (job.kind === "image") started.push(await startImage(projectId, job.sceneId, job));
+    if (job.kind === "audio") started.push(await startAudio(projectId, job.sceneId, job));
+  }
+  if (summary.videos) {
+    // Video waits for the keyframes in image→video mode: started by startVideosWhenReady.
+    started.push(...(await startVideosWhenReady(projectId, { sceneIds: new Set(planned.filter((x) => x.kind === "video").map((x) => x.sceneId)) })));
+  }
+  return { ...summary, started };
 }
 
 /** Starts the video for scenes whose selected keyframe is done (or any scene in text→video). */
-export async function startVideosWhenReady(projectId, { waitMs = 10 * 60_000 } = {}) {
+export async function startVideosWhenReady(projectId, { waitMs = 10 * 60_000, sceneIds = null } = {}) {
   const deadline = Date.now() + waitMs;
   const started = [];
   const pending = new Set();
   const p0 = await store.read(projectId);
   for (const s of p0.script.scenes) {
+    if (sceneIds && !sceneIds.has(s.id)) continue;
     const a = p0.assets[s.id];
     if (!(a?.videos ?? []).some((x) => x.status !== "error")) pending.add(s.id);
   }
@@ -375,5 +451,103 @@ export async function startVideosWhenReady(projectId, { waitMs = 10 * 60_000 } =
     if (pending.size && Date.now() < deadline) setTimeout(() => tick().catch((e) => console.error("[video-wait]", e.message)), 3000);
   };
   await tick();
+  return started;
+}
+
+// ---- Soundtrack: background music and sound effects (spec in project.soundtrack) ----
+
+function soundtrackSlot(p) {
+  p.soundtrackMedia ??= { music: [], selectedMusic: null, effects: {} };
+  return p.soundtrackMedia;
+}
+
+/** Runs one soundtrack job; `list(p)` returns the array the item lives in. */
+async function runSoundtrack(projectId, list, item, work, onDone) {
+  await store.update(projectId, (p) => void list(p).push(item));
+  enqueue(async () => {
+    const patch = (fields) =>
+      store.update(projectId, (p) => {
+        const it = list(p).find((x) => x.id === item.id);
+        if (it) Object.assign(it, fields);
+        if (fields.status === "done") onDone?.(p);
+      });
+    await patch({ status: "running", startedAt: new Date().toISOString() });
+    try {
+      await patch({ status: "done", finishedAt: new Date().toISOString(), ...(await work()) });
+    } catch (err) {
+      await patch({ status: "error", error: errText(err) });
+    }
+  });
+  return item;
+}
+
+/** Background music for the whole film from the section plan. Paid engines need confirmCost. */
+export async function startMusic(projectId, { confirmCost = false } = {}) {
+  const p = await store.read(projectId);
+  const st = soundtrack.soundtrackOf(p);
+  const plan = soundtrack.soundtrackPlan(p);
+  if (!plan.sections.length) throw fail(400, "Lisää ensin vähintään yksi musiikkiosio.");
+  if (plan.problems.length) throw fail(400, plan.problems.join(" "));
+  if (paid(st.provider) && !confirmCost) throw fail(409, `Musiikki maksaa arviolta $${(plan.musicCost ?? 0).toFixed(2)}: vahvista kustannus ensin.`);
+  const item = {
+    id: store.newId("m"),
+    provider: st.provider,
+    model: st.model,
+    status: "queued",
+    seconds: plan.musicSeconds,
+    request: plan.request,
+    cost: plan.musicCost,
+    createdAt: new Date().toISOString(),
+  };
+  return runSoundtrack(
+    projectId,
+    (x) => soundtrackSlot(x).music,
+    item,
+    async () => {
+      const { buffer, ext } = await generateMusic(st.provider, { model: st.model, plan: plan.request, seconds: plan.musicSeconds });
+      const file = await store.saveMedia(projectId, `music-${item.id}.${ext}`, buffer);
+      return { file, duration: await probeDuration(store.projectFile(projectId, file)) };
+    },
+    (x) => (soundtrackSlot(x).selectedMusic ||= item.id),
+  );
+}
+
+/** Sound effects: the one named, or every effect that has no finished take yet. */
+export async function startEffects(projectId, { effectId, confirmCost = false } = {}) {
+  const p = await store.read(projectId);
+  const st = soundtrack.soundtrackOf(p);
+  const media = p.soundtrackMedia?.effects ?? {};
+  const targets = soundtrack
+    .effectTimes(p)
+    .filter((e) => (effectId ? e.id === effectId : !(media[e.id] ?? []).some((x) => x.status !== "error")))
+    .filter((e) => e.text?.trim());
+  if (!targets.length) throw fail(400, effectId ? "Efektiltä puuttuu kuvaus." : "Ei tehtäviä efektejä.");
+  const cost = targets.reduce((n, e) => n + (estimateCost(st.provider, "sfx", st.sfxModel, { seconds: Number(e.seconds) || 2 }) ?? 0), 0);
+  if (paid(st.provider) && !confirmCost) throw fail(409, `Efektit maksavat arviolta $${cost.toFixed(2)}: vahvista kustannus ensin.`);
+  const started = [];
+  for (const e of targets) {
+    const item = {
+      id: store.newId("x"),
+      provider: st.provider,
+      model: st.sfxModel,
+      status: "queued",
+      text: e.text,
+      seconds: Number(e.seconds) || 2,
+      cost: estimateCost(st.provider, "sfx", st.sfxModel, { seconds: Number(e.seconds) || 2 }),
+      createdAt: new Date().toISOString(),
+    };
+    started.push(
+      await runSoundtrack(
+        projectId,
+        (x) => (soundtrackSlot(x).effects[e.id] ??= []),
+        item,
+        async () => {
+          const { buffer, ext } = await generateEffect(st.provider, { model: st.sfxModel, text: e.text, seconds: item.seconds });
+          const file = await store.saveMedia(projectId, `sfx-${item.id}.${ext}`, buffer);
+          return { file, duration: await probeDuration(store.projectFile(projectId, file)) };
+        },
+      ),
+    );
+  }
   return started;
 }

@@ -138,7 +138,9 @@ export function normaliseScript(raw, project) {
 function charactersIn(script, scene) {
   const text = `${scene.visual} ${scene.motion}`.toLowerCase();
   const named = script.characters.filter((c) => c.name && text.includes(c.name.toLowerCase()));
-  return named.length ? named : script.characters.slice(0, 3);
+  // A scene that names nobody (a landscape, an effect shot) gets no character descriptions,
+  // unless the script has a single character, who is then most likely the one in view.
+  return named.length || script.characters.length !== 1 ? named : script.characters;
 }
 
 export function imagePrompt(project, scene) {
@@ -180,6 +182,13 @@ export function videoPrompt(project, scene, { fromImage }) {
   if (cam) lines.push(`Camera: ${cam}.`);
   const tone = (p.tone ?? []).map((id) => option("tone", id)?.prompt).filter(Boolean);
   if (tone.length) lines.push(`Mood: ${tone.join(", ")}.`);
+  // With the video model's own sound on, spoken lines go into the prompt so it can voice them.
+  if (has(p, "sound", "nativeAudio") && scene.dialogue?.length) {
+    const lang = option("language", p.language)?.prompt ?? "Finnish";
+    lines.push(`Spoken lines, in ${lang}, lip-synced: ${scene.dialogue.map((d) => `${d.speaker}: "${d.line}"`).join(" ")}`);
+  }
+  // The score is laid in at export: the clip's own sound must not bring music of its own.
+  if (has(p, "sound", "nativeAudio") && project.soundtrack?.enabled) lines.push("Audio: speech and natural sound effects only, no background music.");
   if (has(p, "rules", "notext")) lines.push("No on-screen text.");
   return lines.filter(Boolean).join("\n");
 }

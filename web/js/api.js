@@ -17,9 +17,9 @@ async function call(method, url, body) {
   return data;
 }
 
-const EXT_TYPES = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", mp4: "video/mp4", mov: "video/quicktime", webm: "video/webm", mkv: "video/x-matroska" };
+const EXT_TYPES = { wav: "audio/wav", mp3: "audio/mpeg", m4a: "audio/mp4", aac: "audio/aac", ogg: "audio/ogg", flac: "audio/flac", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", mp4: "video/mp4", mov: "video/quicktime", webm: "video/webm", mkv: "video/x-matroska" };
 
-/** Sends a file as the raw request body (the server accepts images and videos only). */
+/** Sends a file as the raw request body (images and videos; audio on the voice route). */
 async function upload(url, file) {
   const type = file.type || EXT_TYPES[file.name.split(".").pop().toLowerCase()] || "application/octet-stream";
   const res = await fetch(url, { method: "POST", headers: { "Content-Type": type }, body: file });
@@ -48,9 +48,19 @@ export const api = {
   generate: (id, sceneId, kind, body) => call("POST", `/api/projects/${id}/scenes/${sceneId}/${kind}`, body),
   select: (id, sceneId, kind, assetId) => call("POST", `/api/projects/${id}/scenes/${sceneId}/select`, { kind, assetId }),
   deleteAsset: (id, sceneId, assetId) => call("DELETE", `/api/projects/${id}/scenes/${sceneId}/assets/${assetId}`),
-  generateAll: (id, kinds) => call("POST", `/api/projects/${id}/generate-all`, { kinds }),
+  generateAll: (id, opts) => call("POST", `/api/projects/${id}/generate-all`, opts),
+  plan: (id) => call("GET", `/api/projects/${id}/plan`),
+  music: (id, confirmCost) => call("POST", `/api/projects/${id}/soundtrack/music`, { confirmCost }),
+  effects: (id, opts) => call("POST", `/api/projects/${id}/soundtrack/effects`, opts),
+  selectMusic: (id, musicId) => call("POST", `/api/projects/${id}/soundtrack/select`, { musicId }),
   exportVideo: (id, opts) => call("POST", `/api/projects/${id}/export`, opts),
   uploadToScene: (id, sceneId, file) => upload(`/api/projects/${id}/scenes/${sceneId}/upload`, file),
+  uploadVoice: (id, sceneId, k, file) => upload(`/api/projects/${id}/scenes/${sceneId}/dialogue/${k}/voice`, file),
+  removeVoice: (id, sceneId, k) => call("DELETE", `/api/projects/${id}/scenes/${sceneId}/dialogue/${k}/voice`),
+  removeGenerated: (id, sceneId, k) => call("DELETE", `/api/projects/${id}/scenes/${sceneId}/dialogue/${k}/generated`),
+  generateVoices: (id, opts) => call("POST", `/api/projects/${id}/voices/generate`, opts),
+  recolourVoices: (id) => call("POST", `/api/projects/${id}/voices/recolour`, {}),
+  elevenVoices: () => call("GET", "/api/voices/elevenlabs"),
   importRef: (id, sceneId, refId) => call("POST", `/api/projects/${id}/scenes/${sceneId}/import`, { refId }),
   sceneFromRef: (id, refId) => call("POST", `/api/projects/${id}/scenes/from-ref`, { refId }),
   // reference library
@@ -60,6 +70,7 @@ export const api = {
   deleteRef: (refId) => call("DELETE", `/api/library/${refId}`),
   uploadRefMedia: (refId, file) => upload(`/api/library/${refId}/media`, file),
   deleteRefMedia: (refId, file) => call("DELETE", `/api/library/${refId}/media/${file}`),
+  captionRefMedia: (refId, file, caption) => call("PATCH", `/api/library/${refId}/media/${file}`, { caption }),
 };
 
 export const libUrl = (file) => `/files/library/media/${file}`;

@@ -89,6 +89,26 @@ function pinToScene(ref) {
   toast(`${ref.name} kiinnitetty kohtaukseen.`);
 }
 
+// One debounced saver per picture, so typing in two captions quickly keeps both.
+const captionSavers = new Map();
+function saveCaption(refId, file, caption) {
+  if (!captionSavers.has(file)) {
+    captionSavers.set(
+      file,
+      debounce(async (text) => {
+        try {
+          const { ref } = await api.captionRefMedia(refId, file, text);
+          const i = state.library.refs.findIndex((r) => r.id === refId);
+          if (i >= 0) state.library.refs[i] = ref;
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      }, 600),
+    );
+  }
+  captionSavers.get(file)(caption);
+}
+
 function mediaTile(ref, m) {
   const src = m.type === "image" ? libUrl(m.file) : m.poster ? libUrl(m.poster) : null;
   return h(
@@ -98,6 +118,14 @@ function mediaTile(ref, m) {
       ? h("video", { src: libUrl(m.file), poster: src, preload: "none", controls: true, muted: true, "aria-label": `${ref.name}: video` })
       : h("img", { src, alt: `${ref.name}: kuva`, loading: "lazy" }),
     m.type === "video" && m.duration ? h("span", { class: "ref-dur tc" }, `${m.duration.toFixed(1)} s`) : null,
+    h("input", {
+      class: "ref-caption",
+      "aria-label": `${ref.name}: mitä tämä kuva näyttää`,
+      placeholder: "Mitä kuva näyttää? (esim. kasvot)",
+      "data-focus": `cap-${m.file}`,
+      value: m.caption ?? "",
+      oninput: (e) => saveCaption(ref.id, m.file, e.target.value),
+    }),
     h(
       "button",
       {

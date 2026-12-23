@@ -14,6 +14,9 @@ import { UPLOAD_TYPES, ffmpegAvailable } from "./media.js";
 import * as library from "./library.js";
 import * as store from "./store.js";
 import * as jobs from "./jobs.js";
+import * as voice from "./voice.js";
+import * as aivoices from "./aivoices.js";
+import { key as providerKey, hasKey } from "./providers/keys.js";
 import { exportVideo, timeline } from "./render.js";
 
 const WEB = path.join(ROOT, "web");
@@ -130,7 +133,7 @@ function view(p) {
   };
 }
 
-const EDITABLE = ["name", "story", "presets", "providers"];
+const EDITABLE = ["name", "story", "presets", "providers", "soundtrack"];
 
 const routes = [
   ["GET", /^\/api\/catalog$/, async () => ({
@@ -152,6 +155,9 @@ const routes = [
   ["PATCH", /^\/api\/projects\/([a-z0-9-]+)$/, async (m, body) =>
     view(
       await store.update(m[1], (p) => {
+        if (body.soundtrack !== undefined && (typeof body.soundtrack !== "object" || !Array.isArray(body.soundtrack?.sections) || !Array.isArray(body.soundtrack?.effects))) {
+          throw new HttpError(400, "ääniraita on virheellinen");
+        }
         for (const k of EDITABLE) if (body[k] !== undefined) p[k] = body[k];
       }),
     )],
@@ -166,8 +172,10 @@ const routes = [
         if (!body.script || !Array.isArray(body.script.scenes)) throw new HttpError(400, "käsikirjoitus puuttuu");
         for (const s of body.script.scenes) {
           s.id ||= store.newId("s");
-          s.seconds = Math.max(1, Math.min(60, Math.round(Number(s.seconds) || 5)));
+          // Hundredths: cuts can sit on the music's beats.
+          s.seconds = Math.max(1, Math.min(60, Math.round((Number(s.seconds) || 5) * 100) / 100));
         }
+        voice.keepVoices(p.script, body.script);
         p.script = body.script;
         if (!p.scriptStatus) p.scriptStatus = { state: "done", provider: "manual" };
       }),
@@ -176,10 +184,13 @@ const routes = [
     const p = await store.read(m[1]);
     const scene = p.script?.scenes.find((s) => s.id === m[2]);
     if (!scene) throw new HttpError(404, "kohtausta ei löydy");
+    // A prompt saved in the production plan wins over the automatic one.
+    const own = { image: scene.prompts?.image?.trim() || "", video: scene.prompts?.video?.trim() || "" };
     return {
-      image: imagePrompt(p, scene),
-      video: videoPrompt(p, scene, { fromImage: p.presets.mode === "image2video" }),
-      videoText: videoPrompt(p, scene, { fromImage: false }),
+      image: own.image || imagePrompt(p, scene),
+      video: own.video || videoPrompt(p, scene, { fromImage: p.presets.mode === "image2video" }),
+      videoText: own.video || videoPrompt(p, scene, { fromImage: false }),
+      saved: { image: Boolean(own.image), video: Boolean(own.video) },
       refs: library.sceneRefs(scene).map((x) => ({ id: x.ref.id, name: x.ref.name, auto: x.auto })),
     };
   }],
@@ -189,6 +200,26 @@ const routes = [
   }],
   ["POST", /^\/api\/projects\/([a-z0-9-]+)\/scenes\/([a-z0-9-]+)\/import$/, async (m, body) =>
     view(await jobs.importRef(m[1], m[2], String(body.refId ?? ""), { fitSeconds: body.fitSeconds !== false }))],
+  ["POST", /^\/api\/projects\/([a-z0-9-]+)\/scenes\/([a-z0-9-]+)\/dialogue\/(\d+)\/voice$/, async (m, body) =>
+    view(await voice.attach(m[1], m[2], Number(m[3]), body.buffer, body.mime)), { raw: true, types: voice.AUDIO_TYPES }],
+  ["DELETE", /^\/api\/projects\/([a-z0-9-]+)\/scenes\/([a-z0-9-]+)\/dialogue\/(\d+)\/voice$/, async (m) =>
+    view(await voice.detach(m[1], m[2], Number(m[3])))],
+  ["DELETE", /^\/api\/projects\/([a-z0-9-]+)\/scenes\/([a-z0-9-]+)\/dialogue\/(\d+)\/generated$/, async (m) =>
+    view(await aivoices.removeGenerated(m[1], m[2], Number(m[3])))],
+  ["GET", /^\/api\/projects\/([a-z0-9-]+)\/voices\/plan$/, async (m) => ({ plan: aivoices.voicePlan(await store.read(m[1])), fx: Object.fromEntries(Object.entries(aivoices.FX).map(([k, v]) => [k, v.name])) })],
+  ["POST", /^\/api\/projects\/([a-z0-9-]+)\/voices\/generate$/, async (m, body) => {
+    const r = await aivoices.generateAll(m[1], { dryRun: body.dryRun === true, confirmCost: body.confirmCost === true });
+    return { plan: r.plan, errors: r.errors ?? [], project: view(r.project) };
+  }],
+  ["POST", /^\/api\/projects\/([a-z0-9-]+)\/voices\/recolour$/, async (m) => view(await aivoices.recolourAll(m[1]))],
+  // Ready-made ElevenLabs voices the account can use (a free call).
+  ["GET", /^\/api\/voices\/elevenlabs$/, async () => {
+    if (!hasKey("elevenlabs")) throw new HttpError(400, "ELEVENLABS_API_KEY puuttuu");
+    const res = await fetch("https://api.elevenlabs.io/v1/voices", { headers: { "xi-api-key": providerKey("elevenlabs") } });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new HttpError(502, `ElevenLabs: HTTP ${res.status}`);
+    return { voices: (data.voices ?? []).filter((v) => v.category === "premade").map((v) => ({ id: v.voice_id, name: v.name, labels: v.labels ?? {} })) };
+  }],
   ["POST", /^\/api\/projects\/([a-z0-9-]+)\/scenes\/([a-z0-9-]+)\/upload$/, async (m, body) => {
     const n = await library.normaliseUpload(body.buffer, body.mime);
     return view(await jobs.importIntoScene(m[1], m[2], { ...n, label: "oma tiedosto", fitSeconds: n.kind === "video" }));
@@ -230,7 +261,29 @@ const routes = [
   }],
   ["POST", /^\/api\/library\/(r-[a-f0-9]+)\/media$/, async (m, body) => ({ ref: await library.addMedia(m[1], body.buffer, body.mime) }), { raw: true }],
   ["DELETE", /^\/api\/library\/(r-[a-f0-9]+)\/media\/([a-z0-9.-]+)$/, async (m) => ({ ref: await library.removeMedia(m[1], m[2]) })],
-  ["POST", /^\/api\/projects\/([a-z0-9-]+)\/generate-all$/, async (m, body) => ({ started: (await jobs.startAll(m[1], body)).length })],
+  ["PATCH", /^\/api\/library\/(r-[a-f0-9]+)\/media\/([a-z0-9.-]+)$/, async (m, body) => ({ ref: await library.setCaption(m[1], m[2], body.caption) })],
+  ["GET", /^\/api\/projects\/([a-z0-9-]+)\/plan$/, async (m) => jobs.productionPlan(await store.read(m[1]))],
+  ["POST", /^\/api\/projects\/([a-z0-9-]+)\/soundtrack\/music$/, async (m, body) => ({ item: await jobs.startMusic(m[1], { confirmCost: body.confirmCost === true }) })],
+  ["POST", /^\/api\/projects\/([a-z0-9-]+)\/soundtrack\/effects$/, async (m, body) => ({
+    started: (await jobs.startEffects(m[1], { effectId: typeof body.effectId === "string" ? body.effectId : undefined, confirmCost: body.confirmCost === true })).length,
+  })],
+  ["POST", /^\/api\/projects\/([a-z0-9-]+)\/soundtrack\/select$/, async (m, body) =>
+    view(
+      await store.update(m[1], (p) => {
+        const media = p.soundtrackMedia;
+        if (!media?.music.some((x) => x.id === body.musicId && x.status === "done")) throw new HttpError(404, "musiikkia ei löydy");
+        media.selectedMusic = body.musicId;
+      }),
+    )],
+  ["POST", /^\/api\/projects\/([a-z0-9-]+)\/generate-all$/, async (m, body) => {
+    const r = await jobs.startAll(m[1], {
+      kinds: Array.isArray(body.kinds) ? body.kinds : undefined,
+      onlyApproved: Boolean(body.onlyApproved),
+      dryRun: Boolean(body.dryRun),
+      confirmCost: body.confirmCost === true,
+    });
+    return { ...r, started: r.started.length };
+  }],
   ["POST", /^\/api\/projects\/([a-z0-9-]+)\/export$/, async (m, body) => ({ export: await exportVideo(m[1], body) })],
 ];
 
@@ -255,8 +308,11 @@ const server = http.createServer(async (req, res) => {
         const m = pathname.match(re);
         if (!m) continue;
         if (method !== "GET" && method !== "DELETE") {
-          const ok = opts.raw ? Boolean(UPLOAD_TYPES[type]) : type === "application/json";
-          if (!ok) throw new HttpError(415, opts.raw ? "Tuetut tiedostot: PNG, JPEG, WebP, MP4, MOV, WebM, MKV" : "Content-Type: application/json vaaditaan");
+          const ok = opts.raw ? Boolean((opts.types ?? UPLOAD_TYPES)[type]) : type === "application/json";
+          if (!ok) {
+            const kinds = opts.types ? "WAV, MP3, M4A, AAC, OGG, WebM, FLAC" : "PNG, JPEG, WebP, MP4, MOV, WebM, MKV";
+            throw new HttpError(415, opts.raw ? `Tuetut tiedostot: ${kinds}` : "Content-Type: application/json vaaditaan");
+          }
         }
         const body = method === "GET" || method === "DELETE" ? {} : opts.raw ? await readRaw(req) : await readJson(req);
         return send(res, 200, await handler(m, body));

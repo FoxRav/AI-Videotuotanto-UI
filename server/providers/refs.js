@@ -30,7 +30,14 @@ export function packInputs({ source = null, refs = [], max = 0, label = (i) => `
     const take = r.images.slice(0, room);
     const names = take.map((_, k) => label(images.length + k));
     images.push(...take);
-    lines.push(`${names.join(", ")} ${take.length > 1 ? "show" : "shows"} ${what}.`);
+    const caps = (r.captions ?? []).slice(0, take.length);
+    if (caps.some(Boolean)) {
+      // Each picture says what it shows: a face, a tattoo, the back of a car...
+      lines.push(`${what}:`);
+      names.forEach((n, k) => lines.push(`- ${n}: ${caps[k] || "general look"}`));
+    } else {
+      lines.push(`${names.join(", ")} ${take.length > 1 ? "show" : "shows"} ${what}.`);
+    }
   }
   if (!refs.length) return { images, note: lines.join("\n"), dropped };
   lines.push(

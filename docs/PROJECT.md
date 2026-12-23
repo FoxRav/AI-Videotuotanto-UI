@@ -28,6 +28,76 @@ Editing tools per scene: generate, edit the chosen image by instruction, edit a 
 (video → video, e.g. a library video of a car + "the car is a red Ferrari 458"), extend a clip,
 import a library item or an own file as a scene or a variant.
 
+Production plan ("Tuotantosuunnitelma", 2026-12-23): every scene's exact image and video
+prompts, references, engines and estimated cost on one page, editable and saved on the scene
+(`scene.prompts`), with a per-scene "Tarkistettu" mark (`scene.approved`). Batches can be
+limited to checked scenes; a batch on paid providers is refused (409) unless the request
+confirms the cost the UI showed from a dry run.
+
+Soundtrack ("Ääniraita", 2026-12-23): music sections tied to a starting scene (length follows
+the scenes, 3–120 s each) and sound effects at scene + offset, in `project.soundtrack`;
+generated takes in `project.soundtrackMedia`. One ElevenLabs `music_v1` composition plan per
+take (`POST /v1/music`), effects via `POST /v1/sound-generation`; prices from the API price
+list read 2026-12-23 (music $0.15/min, effects $0.12/min). Neither is run live yet. The export
+lays the chosen take under the film with sidechain ducking and drops effects at their real
+scene starts. Paid soundtrack jobs, like batches, need the confirmed cost.
+
+Own voice ("Oma ääni", 2026-12-23): a recording uploaded for a dialogue line is kept as the
+original plus a cleaned 48 kHz/24-bit mono WAV (high-pass, light denoise, small presence lift,
+gentle compression, end silences trimmed, two-pass loudnorm to −16 LUFS; no pitch or timbre
+change), linked as `dialogue[k].voice` (`server/voice.js`). Lines in a scene follow each other
+from 0.3 s (a line without a recording reserves room for its text; `at` fixes a start). The
+export lays recordings under the film before the music, so the music ducks under them, and
+turns a clip's own sound down to 0.2 in a scene with a recording. A browser save of an older
+script keeps a recording on the same speaker + text.
+
+Character voices (2026-12-23, `server/aivoices.js`): a script character with `voice`
+(provider, model, voiceId, fx, pan) speaks its lines by text-to-speech (ElevenLabs
+`/v1/text-to-speech`, `eleven_v4`, `language_code: fi`); the raw take is kept and coloured with
+ffmpeg (fx preset + short data chirp, stereo pan, −18 LUFS), so the colour can be redone for
+free. A chorus line (speaker "Kaikki …") gets one layer per voiced character, stretched at most
+±25 % and placed to end with the recorded lead voice, mixed at 0.6 under it. Paid generation
+needs the confirmed cost (409 otherwise). ElevenLabs key set up 2026-12-23 with the CLI
+(`onboard init`, Starter plan, key in `.env`); the app keeps its REST adapters, no SDK added.
+Voice list, key check and speech were run live 2026-12-23: 9 eleven_v4 takes in Finnish (474 characters) without errors.
+
+Voice space (2026-12-23, `server/voicefx.js`): each scene's `space` (cabin, space, spacewide)
+puts all its voices, recorded and generated, into one shared reverb at export: a convolution
+with a generated, echo-free impulse response, mixed 10–13 dB under the voice, cached as
+`<file>-sp-<preset>-<signature>.wav`. Lessons from the first listening round: pitch-shifting the
+user's speech (−2/−3 semitones) and discrete echoes (aecho, flanger, early-reflection spikes)
+sounded artificial and pipe-like; a reverb at nearly the voice's own level sounded far too wet.
+Effects are brought to −21 LUFS each before mixing (generated takes varied by 6 dB). Music ducking has a light mode (`soundtrack.duck: "light"`, ratio 2.5) for music in the
+lead; the Christmas video uses it with level 0.5 (music alone ≈ −16 LUFS, as loud as speech),
+and its line starts (`at`) are set on the music's beats (92.15 BPM, measured from the track).
+Music engine (2026-12-23): ElevenLabs `music_v2_5` by default; the app's v1-style plan is turned
+into v2 `chunks` with the global styles in every chunk (`chunksFromPlan`). `music_v1` is removed
+on 2027-01-31. The v2 price was not in the docs read; the estimate uses the v1 rate. Export fades
+picture and sound to black over the last `script.fadeOut` seconds. Character voices are measured
+and gained to −16 LUFS like the user's recordings (single-pass loudnorm had left Grok at −22 and
+it drowned under the music); the crystal colour lost its bit-crusher and phaser for the same reason.
+
+Ending and sync (2026-12-23): scene lengths are kept to hundredths (cuts on the music's beats) and
+rendered as whole frames. `scene.titleCard = { text, at, y }` draws a greeting that bursts out of
+a warm flash and grows (slight overshoot) at `at` seconds into the scene (`server/titlecard.js`,
+Georgia Bold / DejaVu Serif Bold). Segments are joined with each scene's sound decoded and cut to
+its exact length (`joinSegments`): a plain concat of AAC segments kept every segment's encoder
+priming and the mixed sound ran ~30 ms ahead of the picture per cut (0.24 s by the end of the
+Christmas film) — fatal for lip-sync. Music can be lengthened for free by repeating whole bars
+at a spot where the repeat is least audible (spectral match on the beat grid, 40 ms crossfade);
+the Christmas film's music has two bars (59.44–63.73 s) repeated so its final chord lands on the
+fade to black.
+
+Own recordings (2026-12-23): the user's takes were recorded at phone/headset quality — every
+original stops at 7.3–8.5 kHz (16 kHz sampling) — which is what sounded amateur next to the music.
+`script.voicePolish = "studio"` gives them a studio treatment in the export (`polished` in
+`server/voicefx.js`): mud cut, gentle levelling, the missing top made from the voice's own upper
+harmonics (exciter, no pitch change), de-esser when needed. Settings are chosen per take toward
+a target a little under the ElevenLabs studio voices (2–5 kHz −16, 5–9 kHz −22, 9–16 kHz −30 dB
+relative): one fixed amount suited the dullest take and made the brighter ones hiss. Re-recording
+with a proper microphone (phone voice-memo app, USB mic; not a Bluetooth headset) beats any
+treatment.
+
 Non-goals for now: multi-user use or login, cloud hosting, frame-accurate NLE editing
 (transitions, multiple tracks, keyframes), music generation, automatic upload to platforms.
 
@@ -82,7 +152,13 @@ called with a real key from this machine.
 | DeepSeek | text | key works, `/models` lists deepseek-v4-pro, deepseek-flash; no generation run |
 | Stability, fal, Replicate, ElevenLabs, OpenRouter, Mistral, Groq | various | written from known API shapes, **not checked this week**, not run |
 
-References and edits (docs read 2026-12-23, none run live):
+References and edits (docs read 2026-12-23). **Live 2026-12-23:** xAI `grok-imagine-image-2.0`
+via `/images/edits` with one reference photo produced 8/8 keyframes (≈ $0.32), no errors.
+A shared style text that described two places made the model draw split screens; each scene
+now names its own setting. Later the same day xAI took 5 captioned reference pictures (face
+angles + tattoos) in one request without error; tattoos came through, facial likeness under a
+full Santa beard stayed weak. OpenAI image edit: HTTP 401 (the key in `.env` was rejected),
+so the adapter is still untested. Everything else in this table is still unrun:
 
 | Provider | Reference pictures | Image edit | Video edit | Extend | Uncertain |
 |---|---|---|---|---|---|
