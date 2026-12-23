@@ -1,0 +1,44 @@
+/* Videotuotanto — draft tokens (2026-12-23), see DESIGN.md. The live UI copy is the
+ * :root block of web/styles.css; keep both in step. Dark editing-suite surround, one amber
+ * accent. No external fonts. */
+:root {
+  --color-background: #121417;
+  --color-surface: #191c20;
+  --color-surface-elevated: #21252a;
+  --color-text-primary: #e8eaed;
+  --color-text-secondary: #a0a7af;
+  --color-primary: #e8a33d;
+  --color-on-primary: #1b1306;
+  --color-accent: #e8a33d;
+  --color-danger: #f07467;
+  --color-warning: #e8c34a;
+  --color-success: #6cc788;
+  --color-focus: #8fb8ff;
+
+  --border-subtle: 1px solid #2c3137;
+  --border-strong: 1px solid #3d434a;
+  --radius-sm: 0.1875rem;
+  --radius-md: 0.3125rem;
+  --radius-lg: 0.5rem;
+  --space-xs: 0.25rem;
+  --space-sm: 0.5rem;
+  --space-md: 0.75rem;
+  --space-lg: 1.125rem;
+  --space-xl: 1.5rem;
+
+  --font-heading: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-body: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --font-size-body: 0.875rem;
+  --font-size-small: 0.75rem;
+  --font-size-heading-1: 1.1875rem;
+  --font-size-heading-2: 0.9375rem;
+  --font-size-heading-3: 0.875rem;
+  --font-weight-body: 400;
+  --font-weight-heading: 600;
+  --line-height-body: 1.45;
+  --line-height-heading: 1.2;
+  --content-max-width: 61.25rem;
+  --page-gutter: var(--space-md);
+  --shadow-elevated: 0 1.125rem 3.125rem #000000aa;
+}

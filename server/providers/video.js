@@ -1,0 +1,254 @@
+// Video inference: one clip per scene, from text or from the scene's keyframe image, plus
+// edits of an existing clip (video → video) and extensions.
+// generateVideo(provider, { op, model, prompt, image, refs, video, seconds, aspect, audio, onProgress }) → Buffer (mp4)
+//   op "generate": text/image → video; refs = reference pictures for consistency
+//   op "edit":     `video` (mp4 Buffer) changed according to `prompt`
+//   op "extend":   `video` continued by `seconds`
+import { provider as providerInfo } from "./catalog.js";
+import { key } from "./keys.js";
+import { ProviderError, describe, download, mimeOf, poll, request, toDataUrl } from "./http.js";
+import { mockVideo, mockVideoEdit, mockVideoExtend } from "./mock.js";
+import { falRun, replicateRun } from "./image.js";
+import { packInputs, withNote } from "./refs.js";
+
+/** Max reference pictures for text/image → video. */
+export const VIDEO_REF_MAX = { mock: 14, xai: 14, google: 6 };
+
+const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, Math.round(n)));
+
+/** Starts an xAI video job at `path` and waits for the result. */
+async function xaiJob(path, body, onProgress) {
+  const headers = { Authorization: `Bearer ${key("xai")}` };
+  let start;
+  let base;
+  let lastErr;
+  for (base of providerInfo("xai").base) {
+    try {
+      start = await request("xAI", `${base}${path}`, { method: "POST", headers, json: body, timeout: 300_000 });
+      break;
+    } catch (err) {
+      lastErr = err;
+      if (err.status && err.status !== 404) throw err;
+    }
+  }
+  if (!start?.request_id) throw lastErr ?? new ProviderError("xAI", "ei request_id:tä");
+  const url = await poll(
+    "xAI",
+    async () => {
+      const r = await request("xAI", `${base}/videos/${start.request_id}`, { headers });
+      if (r.status === "done") {
+        if (!r.video?.url) throw new ProviderError("xAI", "valmis ilman videota (moderointi)");
+        return r.video.url;
+      }
+      if (r.status === "failed" || r.status === "expired") throw new ProviderError("xAI", describe(r.error ?? r.status));
+      return undefined;
+    },
+    { interval: 5000, onTick: onProgress },
+  );
+  return download("xAI", url);
+}
+
+async function xaiVideo({ model, prompt, image, refs = [], seconds, aspect, audio, onProgress }) {
+  const body = {
+    model,
+    prompt,
+    duration: clamp(seconds, 1, 15),
+    aspect_ratio: aspect,
+    resolution: "720p",
+    generate_audio: Boolean(audio),
+  };
+  if (image) body.image = { url: toDataUrl(image) };
+  // Reference images: 14 on grok-imagine-video-1.5, 7 on grok-imagine-video, which cannot
+  // combine them with a start image (the keyframe already carries the references then).
+  const v15 = model.includes("1.5");
+  if (refs.some((r) => r.images.length) && (v15 || !image)) {
+    const pack = packInputs({ refs, max: v15 ? 14 : 7, label: (i) => `reference image ${i + 1}` });
+    body.reference_images = pack.images.map((b) => ({ url: toDataUrl(b) }));
+    body.prompt = withNote(prompt, pack.note);
+  } else if (refs.length && !image) {
+    body.prompt = withNote(prompt, packInputs({ refs, max: 0 }).note);
+  }
+  return xaiJob("/videos/generations", body, onProgress);
+}
+
+async function xaiEdit({ model, prompt, video, onProgress }) {
+  // Source ≤ 8.7 s; the result keeps the source's length, aspect and resolution (≤ 720p).
+  return xaiJob("/videos/edits", { model, prompt, video: { url: toDataUrl(video) } }, onProgress);
+}
+
+async function xaiExtend({ model, prompt, video, seconds, onProgress }) {
+  return xaiJob("/videos/extensions", { model, prompt, duration: clamp(seconds, 2, 10), video: { url: toDataUrl(video) } }, onProgress);
+}
+
+function interactionMedia(data, type) {
+  for (const step of data?.steps ?? []) {
+    if (step.type !== "model_output") continue;
+    for (const c of step.content ?? []) if (c.type === type) return c;
+  }
+  return null;
+}
+
+const imagePart = (b) => ({ type: "image", data: b.toString("base64"), mime_type: mimeOf(b) });
+
+async function googleVideo({ op = "generate", model, prompt, image, refs = [], video, seconds, aspect }) {
+  // Up to 6 reference pictures (3 per character, 2 characters), described in words.
+  const pack = packInputs({ source: image, refs, max: VIDEO_REF_MAX.google, sourceIs: "the first frame to animate" });
+  const parts = [];
+  if (op === "edit") parts.push({ type: "video", data: video.toString("base64"), mime_type: "video/mp4" });
+  parts.push(...pack.images.map(imagePart), { type: "text", text: withNote(prompt, pack.note) });
+  const response_format =
+    op === "edit"
+      ? { type: "video" }
+      : {
+          type: "video",
+          aspect_ratio: aspect === "9:16" || aspect === "4:5" ? "9:16" : "16:9",
+          resolution: "720p",
+          duration: `${clamp(seconds, 3, image ? 10 : 15)}s`,
+        };
+  const data = await request("Google", "https://generativelanguage.googleapis.com/v1beta/interactions", {
+    method: "POST",
+    headers: { "x-goog-api-key": key("google") },
+    json: { model, input: parts.length === 1 ? prompt : parts, response_format },
+    timeout: 20 * 60_000,
+  });
+  const out = interactionMedia(data, "video");
+  if (out?.data) return Buffer.from(out.data, "base64");
+  if (out?.uri) return download("Google", out.uri, { headers: { "x-goog-api-key": key("google") } });
+  throw new ProviderError("Google", `vastauksessa ei ollut videota (${data?.status ?? "?"})`);
+}
+
+const RUNWAY_RATIOS = {
+  "16:9": "1280:720",
+  "9:16": "720:1280",
+  "1:1": "960:960",
+  "4:5": "832:1104",
+};
+
+async function runwayVideo({ model, prompt, image, seconds, aspect, onProgress }) {
+  const headers = { Authorization: `Bearer ${key("runway")}`, "X-Runway-Version": "2024-11-06" };
+  const base = "https://api.dev.runwayml.com/v1";
+  let ratio = RUNWAY_RATIOS[aspect] ?? "1280:720";
+  if (!image && !["16:9", "9:16"].includes(aspect)) ratio = "1280:720"; // text_to_video takes landscape/portrait only
+  const body = { model, promptText: prompt.slice(0, 1000), ratio, duration: clamp(seconds, 2, 10) };
+  if (image) body.promptImage = toDataUrl(image);
+  const start = await request("Runway", `${base}/${image ? "image_to_video" : "text_to_video"}`, { method: "POST", headers, json: body });
+  const url = await poll(
+    "Runway",
+    async () => {
+      const t = await request("Runway", `${base}/tasks/${start.id}`, { headers });
+      if (t.status === "SUCCEEDED") return t.output?.[0];
+      if (t.status === "FAILED" || t.status === "CANCELLED") throw new ProviderError("Runway", describe(t.failure ?? t.failureCode ?? t.status));
+      return undefined;
+    },
+    { interval: 6000, onTick: onProgress },
+  );
+  if (!url) throw new ProviderError("Runway", "valmis ilman videota");
+  return download("Runway", url);
+}
+
+async function runwayTask(path, body, onProgress) {
+  const headers = { Authorization: `Bearer ${key("runway")}`, "X-Runway-Version": "2024-11-06" };
+  const base = "https://api.dev.runwayml.com/v1";
+  const start = await request("Runway", `${base}${path}`, { method: "POST", headers, json: body, timeout: 300_000 });
+  const url = await poll(
+    "Runway",
+    async () => {
+      const t = await request("Runway", `${base}/tasks/${start.id}`, { headers });
+      if (t.status === "SUCCEEDED") return t.output?.[0];
+      if (t.status === "FAILED" || t.status === "CANCELLED") throw new ProviderError("Runway", describe(t.failure ?? t.failureCode ?? t.status));
+      return undefined;
+    },
+    { interval: 6000, onTick: onProgress },
+  );
+  if (!url) throw new ProviderError("Runway", "valmis ilman videota");
+  return download("Runway", url);
+}
+
+/** Runway video → video. aleph2 edits by prompt; gemini_omni_flash* also takes reference pictures. */
+async function runwayEdit({ model, prompt, video, refs = [], onProgress }) {
+  const body = { model, videoUri: toDataUrl(video), promptText: prompt.slice(0, 1000) };
+  if (model.startsWith("gemini_omni_flash")) {
+    const pack = packInputs({ refs, max: 5 });
+    if (pack.images.length) body.references = pack.images.map((b) => ({ uri: toDataUrl(b) }));
+    body.promptText = withNote(prompt, pack.note).slice(0, 1000);
+  }
+  return runwayTask("/video_to_video", body, onProgress);
+}
+
+async function lumaVideo({ model, prompt, seconds, aspect, onProgress }) {
+  const headers = { Authorization: `Bearer ${key("luma")}` };
+  const base = "https://api.lumalabs.ai/dream-machine/v1/generations";
+  const start = await request("Luma", base, {
+    method: "POST",
+    headers,
+    json: { model, prompt, aspect_ratio: aspect, duration: seconds > 6 ? "9s" : "5s", resolution: "720p" },
+  });
+  const url = await poll(
+    "Luma",
+    async () => {
+      const g = await request("Luma", `${base}/${start.id}`, { headers });
+      if (g.state === "completed") return g.assets?.video;
+      if (g.state === "failed") throw new ProviderError("Luma", g.failure_reason ?? "epäonnistui");
+      return undefined;
+    },
+    { interval: 5000, onTick: onProgress },
+  );
+  return download("Luma", url);
+}
+
+async function falVideo({ model, prompt, image, seconds, aspect }) {
+  const input = { prompt, duration: String(clamp(seconds, 2, 10)), aspect_ratio: aspect };
+  if (image) input.image_url = toDataUrl(image);
+  const out = await falRun(model, input, { timeout: 20 * 60_000 });
+  const url = out.video?.url ?? out.videos?.[0]?.url;
+  if (!url) throw new ProviderError("fal", "vastauksessa ei ollut videota");
+  return download("fal", url);
+}
+
+async function replicateVideo({ model, prompt, image, seconds, aspect }) {
+  const input = { prompt, aspect_ratio: aspect, duration: clamp(seconds, 2, 10) };
+  if (image) {
+    if (model.startsWith("minimax/")) input.first_frame_image = toDataUrl(image);
+    else input.image = toDataUrl(image);
+  }
+  const url = await replicateRun(model, input, { timeout: 20 * 60_000 });
+  return download("Replicate", url);
+}
+
+export async function generateVideo(providerId, args) {
+  const op = args.op ?? "generate";
+  if (op === "edit") {
+    if (providerId === "mock") return mockVideoEdit(args);
+    if (providerId === "xai") return xaiEdit(args);
+    if (providerId === "google") return googleVideo(args);
+    if (providerId === "runway") return runwayEdit(args);
+    throw new ProviderError(providerId, "tämä API-pinta ei osaa muokata videota täällä");
+  }
+  if (op === "extend") {
+    if (providerId === "mock") return mockVideoExtend(args);
+    if (providerId === "xai") return xaiExtend(args);
+    throw new ProviderError(providerId, "tämä API-pinta ei osaa jatkaa videota täällä");
+  }
+  if (args.refs?.length && !(providerId in VIDEO_REF_MAX)) {
+    // No reference inputs: describe the references in words (the keyframe carries the look).
+    if (!args.image) args = { ...args, prompt: withNote(args.prompt, packInputs({ refs: args.refs, max: 0 }).note) };
+  }
+  switch (providerId) {
+    case "mock":
+      return mockVideo(args);
+    case "xai":
+      return xaiVideo(args);
+    case "google":
+      return googleVideo(args);
+    case "runway":
+      return runwayVideo(args);
+    case "luma":
+      return lumaVideo(args);
+    case "fal":
+      return falVideo(args);
+    case "replicate":
+      return replicateVideo(args);
+    default:
+      throw new ProviderError(providerId, "ei video-adapteria");
+  }
+}

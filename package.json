@@ -1,0 +1,19 @@
+{
+  "name": "videotuotanto",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Selainpohjainen AI-videoeditori: tarina → käsikirjoitus → kuvat → videoklipit → leikkaus ja vienti.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch-path=server server/index.js",
+    "test": "node --test \"tests/*.test.js\"",
+    "check": "node scripts/check.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0"
+  }
+}

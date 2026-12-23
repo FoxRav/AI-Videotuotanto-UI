@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "project-bootstrap-design/v1",
+  "id": "videotuotanto",
+  "name": "Videotuotanto editing suite",
+  "status": "draft",
+  "designFile": "DESIGN.md",
+  "tokensFile": "tokens.css",
+  "referencesDirectory": "references",
+  "assetsDirectory": "assets",
+  "reviewFile": "qa/visual-review.md"
+}

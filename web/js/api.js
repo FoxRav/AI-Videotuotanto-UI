@@ -1,0 +1,67 @@
+// JSON API client.
+
+async function call(method, url, body) {
+  const init = { method, headers: {} };
+  if (body !== undefined) {
+    init.headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+  const res = await fetch(url, init);
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    /* empty */
+  }
+  if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
+  return data;
+}
+
+const EXT_TYPES = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", mp4: "video/mp4", mov: "video/quicktime", webm: "video/webm", mkv: "video/x-matroska" };
+
+/** Sends a file as the raw request body (the server accepts images and videos only). */
+async function upload(url, file) {
+  const type = file.type || EXT_TYPES[file.name.split(".").pop().toLowerCase()] || "application/octet-stream";
+  const res = await fetch(url, { method: "POST", headers: { "Content-Type": type }, body: file });
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    /* empty */
+  }
+  if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
+  return data;
+}
+
+export const api = {
+  catalog: () => call("GET", "/api/catalog"),
+  reloadKeys: () => call("POST", "/api/settings/reload", {}),
+  models: (provider) => call("GET", `/api/providers/${provider}/models`),
+  projects: () => call("GET", "/api/projects"),
+  create: (name) => call("POST", "/api/projects", { name }),
+  get: (id) => call("GET", `/api/projects/${id}`),
+  patch: (id, fields) => call("PATCH", `/api/projects/${id}`, fields),
+  remove: (id) => call("DELETE", `/api/projects/${id}`),
+  writeScript: (id) => call("POST", `/api/projects/${id}/script/generate`, {}),
+  saveScript: (id, script) => call("PUT", `/api/projects/${id}/script`, { script }),
+  prompts: (id, sceneId) => call("GET", `/api/projects/${id}/scenes/${sceneId}/prompts`),
+  generate: (id, sceneId, kind, body) => call("POST", `/api/projects/${id}/scenes/${sceneId}/${kind}`, body),
+  select: (id, sceneId, kind, assetId) => call("POST", `/api/projects/${id}/scenes/${sceneId}/select`, { kind, assetId }),
+  deleteAsset: (id, sceneId, assetId) => call("DELETE", `/api/projects/${id}/scenes/${sceneId}/assets/${assetId}`),
+  generateAll: (id, kinds) => call("POST", `/api/projects/${id}/generate-all`, { kinds }),
+  exportVideo: (id, opts) => call("POST", `/api/projects/${id}/export`, opts),
+  uploadToScene: (id, sceneId, file) => upload(`/api/projects/${id}/scenes/${sceneId}/upload`, file),
+  importRef: (id, sceneId, refId) => call("POST", `/api/projects/${id}/scenes/${sceneId}/import`, { refId }),
+  sceneFromRef: (id, refId) => call("POST", `/api/projects/${id}/scenes/from-ref`, { refId }),
+  // reference library
+  library: () => call("GET", "/api/library"),
+  createRef: (fields) => call("POST", "/api/library", fields),
+  patchRef: (refId, fields) => call("PATCH", `/api/library/${refId}`, fields),
+  deleteRef: (refId) => call("DELETE", `/api/library/${refId}`),
+  uploadRefMedia: (refId, file) => upload(`/api/library/${refId}/media`, file),
+  deleteRefMedia: (refId, file) => call("DELETE", `/api/library/${refId}/media/${file}`),
+};
+
+export const libUrl = (file) => `/files/library/media/${file}`;
+
+export const fileUrl = (projectId, rel) => `/files/${projectId}/${rel}`;

@@ -1,0 +1,162 @@
+// Unit tests: run with `npm test` (node --test). No network, no API keys.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import zlib from "node:zlib";
+import { parseEnv } from "../server/env.js";
+import { PRESET_GROUPS, QUICK_PRESETS, DEFAULT_PRESETS, option, sceneCount } from "../server/presets.js";
+import { SCRIPT_SCHEMA, imagePrompt, normaliseScript, srt, videoPrompt, writerInput } from "../server/pipeline.js";
+import { PROVIDERS, estimateCost } from "../server/providers/catalog.js";
+import { describe as describeError, redact } from "../server/providers/http.js";
+import { gradientPng, mockText } from "../server/providers/mock.js";
+import { imageSize } from "../server/media.js";
+import { projectFile } from "../server/store.js";
+
+const project = (presets = {}) => ({
+  name: "Testi",
+  story: "Martta herää. Kissa kaataa kupin. Martta nauraa.",
+  presets: { ...structuredClone(DEFAULT_PRESETS), ...presets },
+  script: null,
+});
+
+test("parseEnv handles comments, quotes and export", () => {
+  const env = parseEnv('# c\nA=1\nexport B="two words"\nC=x # tail\nD=\'q\'\n=bad\n');
+  assert.deepEqual(env, { A: "1", B: "two words", C: "x", D: "q" });
+});
+
+test("an empty key with a trailing comment stays empty (.env.example lines)", () => {
+  assert.deepEqual(parseEnv("XAI_API_KEY=        # https://console.x.ai\n"), { XAI_API_KEY: "" });
+});
+
+test("every quick preset refers to existing options", () => {
+  for (const q of QUICK_PRESETS) {
+    for (const [group, value] of Object.entries(q.values)) {
+      const g = PRESET_GROUPS.find((x) => x.id === group);
+      assert.ok(g, `${q.id}: group ${group}`);
+      for (const v of [value].flat()) assert.ok(option(group, v), `${q.id}: ${group}=${v}`);
+    }
+  }
+});
+
+test("scene count: explicit, then 6-panel strip, then duration", () => {
+  assert.equal(sceneCount({ ...DEFAULT_PRESETS, duration: "60" }), 10);
+  assert.equal(sceneCount({ ...DEFAULT_PRESETS, duration: "60", structure: "comic6" }), 6);
+  assert.equal(sceneCount({ ...DEFAULT_PRESETS, sceneCount: 4, structure: "comic6" }), 4);
+  assert.equal(sceneCount({ ...DEFAULT_PRESETS, sceneCount: 99 }), 30);
+});
+
+test("script schema is strict: every object closes and requires all its properties", () => {
+  const walk = (s, path) => {
+    if (s.type === "object") {
+      assert.equal(s.additionalProperties, false, path);
+      assert.deepEqual([...s.required].sort(), Object.keys(s.properties).sort(), path);
+      for (const [k, v] of Object.entries(s.properties)) walk(v, `${path}.${k}`);
+    }
+    if (s.type === "array") walk(s.items, `${path}[]`);
+  };
+  walk(SCRIPT_SCHEMA, "script");
+});
+
+test("mock writer + normaliseScript give the requested scenes summing to the duration", () => {
+  const p = project({ duration: "30", structure: "comic6" });
+  const out = mockText({ prompt: `Brief:\n${JSON.stringify(writerInput(p))}`, schema: SCRIPT_SCHEMA });
+  const script = normaliseScript(out.json, p);
+  assert.equal(script.scenes.length, 6);
+  assert.equal(script.scenes.reduce((s, x) => s + x.seconds, 0), 30);
+  assert.equal(new Set(script.scenes.map((s) => s.id)).size, 6);
+});
+
+test("prompts carry style, characters and rules; image→video keeps the picture", () => {
+  const p = project({ style: "caricature", rules: ["notext"], structure: "comic6" });
+  p.script = { title: "", logline: "", styleBible: "Muted palette.", characters: [{ name: "Martta", look: "grey bun, red cardigan" }], scenes: [] };
+  const scene = { id: "s1", visual: "Martta at the laptop.", motion: "She types.", camera: "", narration: "", caption: "", dialogue: [], seconds: 5 };
+  const img = imagePrompt(p, scene);
+  assert.match(img, /caricature/);
+  assert.match(img, /Martta — grey bun/);
+  assert.match(img, /No written text/);
+  assert.match(img, /comic panel/);
+  assert.match(videoPrompt(p, scene, { fromImage: true }), /^Animate this exact image/);
+  assert.match(videoPrompt(p, scene, { fromImage: false }), /caricature/);
+});
+
+test("srt timing follows scene lengths and skips empty text", () => {
+  const out = srt([
+    { seconds: 5, text: "Yksi" },
+    { seconds: 3, text: "" },
+    { seconds: 4, text: "Kolme" },
+  ]);
+  assert.match(out, /^1\n00:00:00,100 --> 00:00:04,900\nYksi/);
+  assert.match(out, /2\n00:00:08,100 --> 00:00:11,900\nKolme/);
+});
+
+test("catalogue: unique ids, every provider has a kind, prices only where known", () => {
+  const ids = PROVIDERS.map((p) => p.id);
+  assert.equal(new Set(ids).size, ids.length);
+  for (const p of PROVIDERS) assert.ok(Object.keys(p.kinds).length, p.id);
+  assert.equal(estimateCost("xai", "video", "grok-imagine-video-1.5-lite", { seconds: 5 }), 0.1);
+  assert.equal(estimateCost("runway", "video", "gen4.5", { seconds: 5 }), null);
+  assert.equal(estimateCost("mock", "image", "mock-gradient"), 0);
+  assert.ok(!PROVIDERS.find((p) => p.id === "openai").kinds.video, "Sora API was shut down 2026-09-24");
+});
+
+test("API keys never reach error messages", () => {
+  assert.equal(redact("bad key sk-proj-abcdef1234567890"), "bad key sk-…");
+  assert.equal(redact("token xai-ABCDEFGHIJ was rejected"), "token xai-… was rejected");
+  assert.equal(describeError({ error: { message: "Incorrect API key provided: sk-proj-****-0QA." } }), "Incorrect API key provided: sk-…");
+});
+
+test("mock PNG is a valid image of the requested size", () => {
+  const png = gradientPng(64, 36, "seed");
+  assert.deepEqual([...png.slice(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  assert.equal(png.readUInt32BE(16), 64);
+  assert.equal(png.readUInt32BE(20), 36);
+  const idat = png.indexOf("IDAT");
+  const len = png.readUInt32BE(idat - 4);
+  assert.equal(zlib.inflateSync(png.slice(idat + 4, idat + 4 + len)).length, (64 * 3 + 1) * 36);
+});
+
+test("image sizes are multiples of 32 with the right orientation", () => {
+  const land = imageSize("16:9");
+  const port = imageSize("9:16");
+  assert.equal(land.width % 32, 0);
+  assert.ok(land.width > land.height);
+  assert.ok(port.height > port.width);
+});
+
+test("project files cannot escape the project folder", () => {
+  assert.throws(() => projectFile("p-abcdef123456", "../../etc/passwd"), /polku/);
+  assert.throws(() => projectFile("../evil", "media/x.png"), /projektitunnus/);
+  assert.ok(projectFile("p-abcdef123456", "media/x.png").endsWith("x.png"));
+});
+
+test("reference names are found as whole words, with @ and Finnish case endings", async () => {
+  const { mentions, tagOf, sceneRefs } = await import("../server/library.js");
+  assert.ok(mentions("henkilö1 kävelee", "henkilö1"));
+  assert.ok(mentions("Kuvassa HENKILÖ1:n takki", "henkilö1"));
+  assert.ok(mentions("katso @henkilö1.", "henkilö1"));
+  assert.ok(!mentions("henkilö12 kävelee", "henkilö1"));
+  assert.ok(!mentions("xhenkilö1", "henkilö1"));
+  assert.equal(tagOf("henkilö1"), "henkilo1");
+  assert.equal(tagOf("1auto"), "r1auto");
+  const refs = [
+    { id: "r-a", name: "henkilö1" },
+    { id: "r-b", name: "auto" },
+  ];
+  const scene = { title: "", visual: "henkilö1 ja auto", motion: "", camera: "", caption: "", dialogue: [], refOff: ["r-b"], refIds: ["r-b"] };
+  // Switched off as a mention, but pinned by hand: counts once, as pinned.
+  assert.deepEqual(sceneRefs(scene, refs).map((x) => [x.ref.name, x.auto]), [["henkilö1", true], ["auto", false]]);
+});
+
+test("reference pictures are packed within the provider limit and named in the prompt", async () => {
+  const { packInputs, tagNames } = await import("../server/providers/refs.js");
+  const img = Buffer.from("x");
+  const refs = [
+    { name: "henkilö1", tag: "henkilo1", kind: "person", description: "punainen takki", images: [img, img, img] },
+    { name: "auto", tag: "auto", kind: "object", description: "", images: [img] },
+  ];
+  const pack = packInputs({ source: img, refs, max: 3, label: (i) => `<IMAGE_${i}>` });
+  assert.equal(pack.images.length, 3);
+  assert.match(pack.note, /<IMAGE_0> is the image to edit/);
+  assert.match(pack.note, /<IMAGE_1>, <IMAGE_2> show "henkilö1"/);
+  assert.deepEqual(pack.dropped, ["auto"]);
+  assert.equal(tagNames("henkilö1 ajaa autoa ja auto:n ovi", refs), "@henkilo1 ajaa autoa ja @auto:n ovi");
+});

@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="fi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Videotuotanto</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%2317191c'/%3E%3Ccircle cx='8' cy='8' r='3.5' fill='%23e8a33d'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand" aria-label="Videotuotanto"><span class="rec" aria-hidden="true"></span>Videotuotanto</div>
+      <div class="project-switch">
+        <label class="sr-only" for="project-select">Projekti</label>
+        <select id="project-select"></select>
+        <input id="project-name" class="project-name" aria-label="Projektin nimi" maxlength="120" />
+        <button id="new-project" class="btn ghost" type="button">Uusi projekti</button>
+        <button id="delete-project" class="btn ghost danger-text" type="button">Poista</button>
+      </div>
+      <div class="topbar-right">
+        <span id="save-state" class="save-state" aria-live="polite"></span>
+        <span id="job-state" class="job-state" aria-live="polite"></span>
+        <button id="open-keys" class="btn ghost" type="button">API-avaimet</button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <aside class="panel left" aria-label="Brief, viitteet ja API-pinnat">
+        <div class="tabs" role="tablist">
+          <button role="tab" id="tab-brief" aria-controls="pane-brief" aria-selected="true">Brief</button>
+          <button role="tab" id="tab-refs" aria-controls="pane-refs" aria-selected="false" tabindex="-1">Viitteet</button>
+          <button role="tab" id="tab-engines" aria-controls="pane-engines" aria-selected="false" tabindex="-1">API-pinnat</button>
+        </div>
+        <section id="pane-brief" role="tabpanel" aria-labelledby="tab-brief" class="pane"></section>
+        <section id="pane-refs" role="tabpanel" aria-labelledby="tab-refs" class="pane" hidden></section>
+        <section id="pane-engines" role="tabpanel" aria-labelledby="tab-engines" class="pane" hidden></section>
+      </aside>
+
+      <section class="panel center" aria-label="Käsikirjoitus ja kohtaukset">
+        <div id="storyboard"></div>
+      </section>
+
+      <aside class="panel right" aria-label="Kohtauksen tarkastelu">
+        <div id="inspector"></div>
+      </aside>
+    </main>
+
+    <footer class="timeline-bar" aria-label="Aikajana ja vienti">
+      <div id="timeline"></div>
+    </footer>
+
+    <dialog id="keys-dialog" aria-labelledby="keys-title">
+      <div class="dialog-head">
+        <h2 id="keys-title">API-avaimet</h2>
+        <button class="btn ghost icon" type="button" data-close aria-label="Sulje">✕</button>
+      </div>
+      <div id="keys-body"></div>
+    </dialog>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <script type="module" src="/js/app.js"></script>
+  </body>
+</html>
