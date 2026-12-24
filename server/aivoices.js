@@ -10,6 +10,7 @@
 import fsp from "node:fs/promises";
 import { ffmpeg, loudness, probeDuration } from "./media.js";
 import { estimateCost } from "./providers/catalog.js";
+import { checkBudget } from "./costs.js";
 import { generateSpeech } from "./providers/audio.js";
 import * as store from "./store.js";
 import { removeSpaced } from "./voicefx.js";
@@ -148,11 +149,12 @@ async function removeFiles(projectId, entries) {
  * Speaks every pending line. A paid engine needs confirmCost (the estimate is in the 409).
  * dryRun returns the plan only. Lines are done one by one; each is saved as it finishes.
  */
-export async function generateAll(projectId, { dryRun = false, confirmCost = false } = {}) {
+export async function generateAll(projectId, { dryRun = false, confirmCost = false, confirmBudget = false } = {}) {
   const project = await store.read(projectId);
   const plan = voicePlan(project);
   if (dryRun || !plan.items.length) return { plan, project };
   if (plan.paid && !confirmCost) throw fail(409, `Hahmojen äänet (${plan.chars} merkkiä) maksavat arviolta $${plan.cost.toFixed(2)}: vahvista kustannus ensin.`);
+  if (plan.paid) checkBudget(project, plan.items.some((i) => i.cost === null && i.provider !== "mock") ? null : plan.cost, { confirmBudget });
   let latest = project;
   const errors = [];
   for (const x of pendingLines(project)) {

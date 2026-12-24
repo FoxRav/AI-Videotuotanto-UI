@@ -527,3 +527,33 @@ table.keys td { border-bottom: 1px solid var(--color-line); padding: 5px 6px; }
 .st-takes { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-xs); }
 .st-takes li { display: flex; align-items: center; gap: var(--space-sm); flex-wrap: wrap; }
 .soundtrack audio { height: 32px; max-width: 100%; }
+
+/* Takes: draft / final, review, and a final beside the draft it came from. */
+.op-tag.profile-draft { color: var(--color-text-secondary); }
+.op-tag.profile-final { color: var(--color-primary); font-weight: 600; }
+.review-tag.approved { color: var(--color-success); font-weight: 600; }
+.review-tag.rejected { color: var(--color-danger); font-weight: 600; }
+.profile-row { align-items: flex-end; }
+.compare { grid-column: 1 / -1; margin-top: var(--space-xs); }
+.compare-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.compare-pair figure { margin: 0; }
+.compare-pair video { width: 100%; display: block; border-radius: var(--radius-sm); background: #000; }
+.compare-pair figcaption { font-size: 11px; color: var(--color-text-secondary); }
+
+/* Kustannukset: budget, spend, forecast and per-model numbers in the production plan. */
+.plan-costs { border: 1px solid var(--color-line); border-radius: var(--radius-md); background: var(--color-surface); padding: var(--space-sm) var(--space-md); margin-bottom: var(--space-md); }
+.plan-costs > summary { cursor: pointer; font-weight: 600; font-variant-numeric: tabular-nums; }
+.cost-budget, .cost-add { display: flex; flex-wrap: wrap; gap: var(--space-sm); align-items: flex-end; margin: var(--space-sm) 0; }
+.cost-add input { width: 9rem; }
+.cost-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: var(--space-sm); margin: var(--space-sm) 0; }
+.cost-stat { display: flex; flex-direction: column; gap: 2px; padding: var(--space-sm); background: var(--color-surface-elevated); border-radius: var(--radius-sm); }
+.cost-label { font-size: 11px; color: var(--color-text-secondary); }
+.cost-value { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.cost-stat .muted { font-size: 11px; }
+.cost-table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; margin: var(--space-sm) 0; }
+.cost-table th, .cost-table td { text-align: right; padding: 3px 6px; border-bottom: 1px solid var(--color-line); }
+.cost-table th:first-child, .cost-table td:first-child { text-align: left; }
+.cost-split { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--color-text-secondary); }
+.cost-confirmed ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: 12px; }
+.cost-confirmed li { display: flex; gap: var(--space-sm); align-items: center; }
+.cost-confirmed h4 { margin: var(--space-sm) 0 4px; font-size: 13px; }

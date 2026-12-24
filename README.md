@@ -29,7 +29,8 @@ Ohjelma toimii omalla koneella selaimessa. Yksi video on yksi projekti.
 6. **Kohtaus kerrallaan.** Tarkista kohtauksen kehote ja hinta-arvio **Tuotantosuunnitelmasta**,
    tee avainkuva ja videoklippi, katso tulos ja hyväksy kohtaus ennen seuraavaa. Klipin voi myös
    tehdä muussa palvelussa ja tuoda kohtaukseen. Musiikki, efektit, hahmojen äänet, huulisynkka
-   ja eräajot kertovat hinnan ja kysyvät luvan ennen ajoa.
+   ja eräajot kertovat hinnan ja kysyvät luvan ennen ajoa. Säästä tekemällä ensin edullinen
+   **luonnos**, hyväksy se ja tee siitä **lopullinen** (ks. [Luonnos, lopullinen ja kustannukset](#luonnos-lopullinen-ja-kustannukset)).
 7. **Huulisynkka.** Puhuvissa kohtauksissa puhujan suu liikkuu äänityksen tahdissa, muiden
    ei.
 8. **Vienti ja julkaisu.** Esikatsele, vie MP4 ja paina **Julkaise**. Valmis video menee
@@ -80,6 +81,22 @@ kehote, moottori ja hinta-arvio, sekä koko videon arvion. Kehotteita voi muokat
 kohtaukseen, *Palauta automaattinen* palauttaa). Merkitse käydyt kohtaukset **Tarkistettu** ja
 tuota vain ne: **Tuota tarkistetut**. Jokainen maksullinen erä näyttää arvion ja kysyy ensin;
 palvelin hylkää vahvistamattoman erän.
+
+### Luonnos, lopullinen ja kustannukset
+
+Jokainen kuva ja klippi on **otos**, jolla on tila: hyväksytty, hylätty (syy kirjataan) tai
+arvioimatta. Valitse generoinnissa **Profiili: Luonnos**, niin klippi tehdään mallin halvimmalla
+tarkkuudella (esim. xAI Grok Imagine 1.5: 480p $0.08/s, lopullinen 720p $0.14/s). Hyväksy
+luonnos ja paina **Tee lopullinen**: sama kehote, avainkuva ja viitteet lähetetään uudelleen
+lopullisella tarkkuudella. Tulos on uusi otos, ei sama video isompana, ja se näkyy luonnoksen
+vieressä (**Toista rinnakkain**).
+
+Tuotantosuunnitelman **Kustannukset ja otokset** -osio näyttää käytetyn summan, budjetin,
+ennusteen, hinnan per käytetty otos, per hyväksytty otos ja per valmis sekunti, sekä mallit
+hyväksymisasteineen. Luvut ovat arvioita hinnastosta. Laskuista vahvistetut summat kirjataan
+erikseen. Kun budjetti on asetettu, jokainen maksullinen työ, joka veisi yli budjetin tai jonka
+hintaa ei tiedetä, kysyy ensin. Poistettu otos jää historiaan ja kustannuksiin. Suunnitelma
+jatkosta: [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ### Ääniraita: taustamusiikki ja efektit
 

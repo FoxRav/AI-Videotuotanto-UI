@@ -33,6 +33,8 @@ export const PROVIDERS = [
         refs: 14,
         edit: { models: ["mock-kenburns"], maxSeconds: 30 },
         extend: { models: ["mock-kenburns"], maxAdd: 10, maxInput: 30 },
+        // Two resolutions so the draft → final flow can be tried for free.
+        resolutions: { "mock-kenburns": { "480p": 0, "720p": 0 } },
       },
       audio: { models: ["mock-tone"] },
       music: { models: ["mock-chords"] },
@@ -90,8 +92,11 @@ export const PROVIDERS = [
         refs: 14,
         edit: { models: ["grok-imagine-video"], maxSeconds: 8.7 },
         extend: { models: ["grok-imagine-video"], maxAdd: 10, maxInput: 15 },
-        // 720p, which the app always asks for (1.5: $0.08/s at 480p, $0.14/s at 720p).
+        // 720p, which the app asks for unless a draft resolution is chosen (1.5: $0.08/s at 480p, $0.14/s at 720p).
         pricePerSecond: { "grok-imagine-video-1.5-lite": 0.02, "grok-imagine-video": 0.05, "grok-imagine-video-1.5": 0.14 },
+        // Resolutions a model can be asked for, cheapest first, with their price per second
+        // (480p run live 2026-12-24: 848×480, 24 fps, 5 s text → video in 29 s).
+        resolutions: { "grok-imagine-video-1.5": { "480p": 0.08, "720p": 0.14 } },
       },
     },
   },
@@ -287,11 +292,26 @@ export function provider(id) {
   return p;
 }
 
+/**
+ * Video resolutions a model can be asked for, cheapest first: [{ resolution, pricePerSecond }].
+ * Models not listed get the app's one standard resolution (720p) only.
+ */
+export function resolutionsOf(providerId, model) {
+  const k = PROVIDERS.find((x) => x.id === providerId)?.kinds?.video;
+  const table = k?.resolutions?.[model];
+  if (!table) return [{ resolution: "720p", pricePerSecond: k?.pricePerSecond?.[model] ?? (providerId === "mock" ? 0 : null) }];
+  return Object.entries(table).map(([resolution, pricePerSecond]) => ({ resolution, pricePerSecond }));
+}
+
 /** Rough cost estimate in USD, or null when the price is not known. */
-export function estimateCost(providerId, kind, model, { seconds = 0, chars = 0 } = {}) {
+export function estimateCost(providerId, kind, model, { seconds = 0, chars = 0, resolution = null } = {}) {
   const k = PROVIDERS.find((x) => x.id === providerId)?.kinds?.[kind];
   if (!k) return null;
   if (providerId === "mock") return 0;
+  if (kind === "video" && resolution && k.resolutions?.[model]) {
+    const price = k.resolutions[model][resolution];
+    return price === undefined ? null : price * seconds;
+  }
   if (kind === "image" && k.pricePerImage?.[model] !== undefined) return k.pricePerImage[model];
   if (["video", "music", "sfx"].includes(kind) && k.pricePerSecond?.[model] !== undefined) return k.pricePerSecond[model] * seconds;
   if (kind === "audio" && k.pricePerKChars?.[model] !== undefined) return (k.pricePerKChars[model] * chars) / 1000;

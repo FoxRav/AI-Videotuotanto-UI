@@ -8,6 +8,7 @@ import { h } from "./dom.js";
 import { refThumb } from "./refs.js";
 import { renderCharacterVoices } from "./charvoices.js";
 import { renderSoundtrack } from "./soundtrack.js";
+import { renderCosts } from "./costs.js";
 import { editScript, money, providerById, refById, refresh, refs, runBatch, scenes, select, start, state } from "./state.js";
 
 let plan = null;
@@ -314,12 +315,23 @@ export function renderPlan() {
           "Merkitse kaikki tarkistetuiksi",
         ),
         h(
+          "label",
+          { class: "field" },
+          h("span", {}, "Erän profiili"),
+          h(
+            "select",
+            { onchange: (e) => (state.batchProfile = e.target.value || undefined) },
+            [["", "Ei profiilia"], ["draft", "Luonnos (halvin tarkkuus)"], ["final", "Lopullinen"]].map(([v, t]) => h("option", { value: v, selected: (state.batchProfile ?? "") === v }, t)),
+          ),
+        ),
+        h(
           "button",
-          { type: "button", class: "btn primary", disabled: approved === 0, onclick: () => runBatch({ onlyApproved: true }) },
+          { type: "button", class: "btn primary", disabled: approved === 0, onclick: () => runBatch({ onlyApproved: true, profile: state.batchProfile }) },
           approved ? `Tuota tarkistetut (${approved})` : "Tuota tarkistetut",
         ),
       ),
     ),
+    renderCosts(),
     renderSoundtrack(data?.soundtrack),
     renderCharacterVoices(data?.voices),
     h(

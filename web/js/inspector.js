@@ -23,6 +23,16 @@ import {
 
 const STATUS_WORD = { queued: "jonossa", running: "työssä", done: "valmis", error: "virhe" };
 const OP_WORD = { edit: "muokkaus", extend: "jatko", import: "tuotu", lipsync: "huulisynkka" };
+const PROFILE_WORD = { draft: "Luonnos", final: "Lopullinen" };
+const REVIEW_WORD = { approved: "Hyväksytty", rejected: "Hylätty" };
+
+/** Resolutions the catalog lists for a video model, cheapest first (one standard 720p otherwise). */
+function resolutions(info, model) {
+  const table = info?.kinds?.video?.resolutions?.[model];
+  if (table) return Object.entries(table).map(([resolution, price]) => ({ resolution, price }));
+  const price = info?.kinds?.video?.pricePerSecond?.[model];
+  return [{ resolution: "720p", price: info?.id === "mock" ? 0 : (price ?? null) }];
+}
 const OPS = {
   image: [
     ["generate", "Uusi kuva"],
@@ -316,6 +326,7 @@ function generator(kind, s) {
       ? h("input", { class: "mono", "aria-label": "Ääni", "data-focus": "gen-voice", value: voice, oninput: (e) => pickers.set(`${kind}:${op}`, { ...cur, voice: e.target.value.trim() }) })
       : null,
     caps.note ? h("p", { class: "warn" }, caps.note) : null,
+    (kind === "video" || kind === "image") && op !== "extend" ? profileControls(kind, op, cur, info, s) : null,
     editImage
       ? h("div", { class: "edit-source" }, h("img", { src: fileUrl(pid, editImage.file), alt: "" }), h("span", { class: "muted" }, "Muokataan käytössä olevaa kuvaa. Valitse toinen versio Käytä tätä -napilla."))
       : null,
@@ -380,6 +391,8 @@ function generator(kind, s) {
           disabled: Boolean(blocked),
           onclick: () => {
             const body = { provider: cur.provider, model: cur.model, op };
+            if (cur.profile) body.profile = cur.profile;
+            if (kind === "video" && op === "generate" && cur.resolution) body.resolution = cur.resolution;
             if (kind === "audio") Object.assign(body, { voice, text: custom.get(ck) ?? "" });
             else if (op !== "generate" || edited) body.prompt = custom.get(ck);
             if (kind === "image" && op === "edit") body.sourceId = editImage.id;
@@ -397,6 +410,43 @@ function generator(kind, s) {
       op === "generate" && edited ? h("button", { type: "button", class: "btn ghost small", onclick: () => (custom.delete(ck), refresh("inspector")) }, "Palauta automaattinen") : null,
       blocked ? h("span", { class: "muted" }, blocked) : null,
     ),
+  );
+}
+
+/**
+ * Draft or final, and for a clip the resolution. A draft is a cheap preview to choose from; a
+ * final is made from an approved draft with "Tee lopullinen" (or directly, when chosen here).
+ */
+function profileControls(kind, op, cur, info, s) {
+  const set = (patch) => (pickers.set(`${kind}:${op}`, { ...cur, ...patch }), refresh("inspector"));
+  const res = kind === "video" && op === "generate" ? resolutions(info, cur.model) : [];
+  const chosen = res.find((r) => r.resolution === cur.resolution) ?? (cur.profile === "draft" ? res[0] : res.at(-1));
+  const secs = s.seconds;
+  return h(
+    "div",
+    { class: "gen-row profile-row" },
+    h(
+      "label",
+      { class: "field" },
+      h("span", {}, "Profiili"),
+      h(
+        "select",
+        { onchange: (e) => set({ profile: e.target.value || undefined, resolution: undefined }) },
+        [["", "Ei profiilia"], ["draft", "Luonnos (edullinen esikatselu)"], ["final", "Lopullinen"]].map(([v, t]) => h("option", { value: v, selected: (cur.profile ?? "") === v }, t)),
+      ),
+    ),
+    res.length > 1
+      ? h(
+          "label",
+          { class: "field" },
+          h("span", {}, "Tarkkuus"),
+          h(
+            "select",
+            { onchange: (e) => set({ resolution: e.target.value }) },
+            res.map((r) => h("option", { value: r.resolution, selected: r.resolution === chosen?.resolution }, `${r.resolution}${r.price === null ? "" : ` · ${(r.price * secs).toFixed(2)}`}`)),
+          ),
+        )
+      : null,
   );
 }
 
@@ -429,6 +479,9 @@ function variants(kind, s) {
           "div",
           { class: "variant-meta" },
           OP_WORD[x.op] ? h("span", { class: "op-tag" }, OP_WORD[x.op]) : null,
+          x.profile ? h("span", { class: `op-tag profile-${x.profile}` }, PROFILE_WORD[x.profile]) : null,
+          REVIEW_WORD[x.review?.state] ? h("span", { class: `review-tag ${x.review.state}`, title: x.review.reason || "" }, REVIEW_WORD[x.review.state]) : null,
+          x.params?.resolution ? h("span", {}, x.params.resolution) : null,
           h("span", {}, prov?.name ?? (x.provider === "import" ? x.model : x.provider)),
           x.provider !== "import" ? h("span", { class: "mono" }, x.model) : null,
           x.cost ? h("span", {}, `≈ $${x.cost.toFixed(2)}`) : null,
@@ -437,6 +490,8 @@ function variants(kind, s) {
           x.source?.label ? h("span", {}, `lähde: ${x.source.label}`) : null,
         ),
         x.op === "edit" || x.op === "extend" ? h("div", { class: "variant-prompt" }, x.prompt) : null,
+        x.review?.state === "rejected" && x.review.reason ? h("div", { class: "muted" }, `Hylkäyksen syy: ${x.review.reason}`) : null,
+        kind === "video" ? compare(x, list, s) : null,
         x.note ? h("div", { class: "muted" }, x.note) : null,
         x.error ? h("div", { class: "error-line" }, x.error) : null,
         h(
@@ -452,6 +507,10 @@ function variants(kind, s) {
                 "Sovita kesto",
               )
             : null,
+          x.status === "done" ? reviewButtons(kind, s, x) : null,
+          kind === "video" && x.status === "done" && x.profile === "draft" && x.op === "generate" && x.review?.state === "approved"
+            ? h("button", { type: "button", class: "btn small", title: "Sama kehote, avainkuva ja viitteet uudelleen lopullisella tarkkuudella. Tulos on uusi otos, ei sama video isompana.", onclick: () => makeFinal(s, x) }, "Tee lopullinen")
+            : null,
           kind === "video" && x.status === "done" && x.op !== "lipsync" && hasOwnVoice(s)
             ? h("button", { type: "button", class: "btn small ghost", title: "Klipin henkilön suu seuraa omaa äänitystäsi (ElevenLabs Lipsync)", onclick: () => lipsync(s.id, x.id) }, "Huulisynkka")
             : null,
@@ -465,6 +524,58 @@ function variants(kind, s) {
 }
 
 const hasOwnVoice = (s) => (s.dialogue ?? []).some((d) => d.voice?.file && !d.voice.generated);
+
+function reviewButtons(kind, s, x) {
+  const st = x.review?.state ?? "pending";
+  const set = (review, reason = "") => start(() => api.review(state.project.id, s.id, x.id, { state: review, reason }));
+  return [
+    st !== "approved" ? h("button", { type: "button", class: "btn small ghost", onclick: () => set("approved") }, "Hyväksy") : null,
+    st !== "rejected"
+      ? h(
+          "button",
+          { type: "button", class: "btn small ghost", onclick: () => {
+            const reason = window.prompt("Hylkäyksen syy (näkyy otoksessa ja tuotantoraportissa):", "");
+            if (reason !== null) set("rejected", reason.trim());
+          } },
+          "Hylkää",
+        )
+      : null,
+    st !== "pending" ? h("button", { type: "button", class: "btn small ghost", title: "Takaisin arvioimattomaksi", onclick: () => set("pending") }, "Palauta") : null,
+  ];
+}
+
+/** A final next to the draft it was made from, played together on request. */
+function compare(x, list, s) {
+  const parent = x.parentId ? list.find((y) => y.id === x.parentId && y.status === "done") : null;
+  if (!parent || x.status !== "done" || !parent.file) return null;
+  const pid = state.project.id;
+  const idx = list.indexOf(parent) + 1;
+  let left;
+  let right;
+  return h(
+    "div",
+    { class: "compare" },
+    h("div", { class: "compare-pair" },
+      h("figure", {}, (left = h("video", { src: fileUrl(pid, parent.file), muted: true, preload: "metadata" })), h("figcaption", {}, `Pohja: klippi ${idx}${parent.profile ? ` · ${PROFILE_WORD[parent.profile]}` : ""}${parent.params?.resolution ? ` · ${parent.params.resolution}` : ""}`)),
+      h("figure", {}, (right = h("video", { src: fileUrl(pid, x.file), muted: true, preload: "metadata" })), h("figcaption", {}, `Tämä${x.params?.resolution ? ` · ${x.params.resolution}` : ""}`)),
+    ),
+    h("button", { type: "button", class: "btn small ghost", onclick: () => {
+      for (const v of [left, right]) {
+        v.currentTime = 0;
+        v.play().catch(() => {});
+      }
+    } }, "Toista rinnakkain"),
+  );
+}
+
+async function makeFinal(s, draft) {
+  const info = providerById(draft.provider);
+  const res = resolutions(info, draft.model);
+  const best = res.at(-1);
+  const price = best.price === null ? "hinta ei tiedossa" : `≈ ${(best.price * s.seconds).toFixed(2)}`;
+  if (!confirm(`Lopullinen versio: ${info?.name ?? draft.provider} ${draft.model}, ${best.resolution}, ${s.seconds} s (${price}).\n\nSama kehote, avainkuva ja viitteet kuin luonnoksessa. Malli ei ota siementä, joten tulos on uusi otos eikä sama video isompana.\n\nKäynnistetäänkö?`)) return;
+  await start(() => api.generate(state.project.id, s.id, "video", { op: "final", parentId: draft.id, resolution: best.resolution }), "Lopullinen versio jonossa");
+}
 
 /** Asks the server for the price first (it refuses without confirmCost), then runs on a yes. */
 async function lipsync(sceneId, assetId) {

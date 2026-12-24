@@ -1,7 +1,21 @@
 // JSON API client.
 
+// Set while a start the user has agreed to take over the project budget is sent again.
+let budgetConfirmed = false;
+
+/** Runs `fn` with every JSON request it makes saying the budget overrun is confirmed. */
+export async function overBudget(fn) {
+  budgetConfirmed = true;
+  try {
+    return await fn();
+  } finally {
+    budgetConfirmed = false;
+  }
+}
+
 async function call(method, url, body) {
   const init = { method, headers: {} };
+  if (budgetConfirmed && body && typeof body === "object" && !Array.isArray(body)) body = { ...body, confirmBudget: true };
   if (body !== undefined) {
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(body);
@@ -51,6 +65,11 @@ export const api = {
   deleteAsset: (id, sceneId, assetId) => call("DELETE", `/api/projects/${id}/scenes/${sceneId}/assets/${assetId}`),
   generateAll: (id, opts) => call("POST", `/api/projects/${id}/generate-all`, opts),
   plan: (id) => call("GET", `/api/projects/${id}/plan`),
+  review: (id, sceneId, assetId, fields) => call("POST", `/api/projects/${id}/scenes/${sceneId}/assets/${assetId}/review`, fields),
+  costs: (id) => call("GET", `/api/projects/${id}/costs`),
+  setBudget: (id, limit) => call("PUT", `/api/projects/${id}/budget`, { limit }),
+  addConfirmedCost: (id, entry) => call("POST", `/api/projects/${id}/costs/confirmed`, entry),
+  removeConfirmedCost: (id, entryId) => call("DELETE", `/api/projects/${id}/costs/confirmed/${entryId}`),
   music: (id, confirmCost) => call("POST", `/api/projects/${id}/soundtrack/music`, { confirmCost }),
   effects: (id, opts) => call("POST", `/api/projects/${id}/soundtrack/effects`, opts),
   selectMusic: (id, musicId) => call("POST", `/api/projects/${id}/soundtrack/select`, { musicId }),

@@ -1,6 +1,7 @@
 // Video inference: one clip per scene, from text or from the scene's keyframe image, plus
 // edits of an existing clip (video → video) and extensions.
-// generateVideo(provider, { op, model, prompt, image, refs, video, seconds, aspect, audio, onProgress }) → Buffer (mp4)
+// generateVideo(provider, { op, model, prompt, image, refs, video, seconds, aspect, audio, resolution, onProgress }) → Buffer (mp4)
+//   resolution: one the catalog lists for the model (resolutionsOf); adapters without a choice use 720p
 //   op "generate": text/image → video; refs = reference pictures for consistency
 //   op "edit":     `video` (mp4 Buffer) changed according to `prompt`
 //   op "extend":   `video` continued by `seconds`
@@ -48,14 +49,15 @@ async function xaiJob(path, body, onProgress) {
   return download("xAI", url);
 }
 
-async function xaiVideo({ model, prompt, image, refs = [], seconds, aspect, audio, onProgress }) {
+async function xaiVideo({ model, prompt, image, refs = [], seconds, aspect, audio, resolution, onProgress }) {
   const body = {
     model,
     prompt,
     // Whole seconds only; never shorter than the scene (the export trims the rest).
     duration: clamp(Math.ceil(Number(seconds) - 0.001), 1, 15),
     aspect_ratio: aspect,
-    resolution: "720p",
+    // A draft may ask for less (480p on grok-imagine-video-1.5); the catalog lists what a model takes.
+    resolution: resolution || "720p",
     generate_audio: Boolean(audio),
   };
   if (image) body.image = { url: toDataUrl(image) };

@@ -4,7 +4,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { env } from "./env.js";
-import { estimateCost, provider as providerInfo } from "./providers/catalog.js";
+import { estimateCost, provider as providerInfo, resolutionsOf } from "./providers/catalog.js";
+import { PROFILES, checkBudget } from "./costs.js";
 import { generateText } from "./providers/text.js";
 import { generateImage } from "./providers/image.js";
 import { generateVideo } from "./providers/video.js";
@@ -128,7 +129,7 @@ async function runAsset(projectId, sceneId, listName, item, work) {
  * of the scene (sourceId, default the selected one) according to `prompt`. Both attach the
  * scene's reference pictures.
  */
-export async function startImage(projectId, sceneId, { provider, model, prompt, op = "generate", sourceId }) {
+export async function startImage(projectId, sceneId, { provider, model, prompt, op = "generate", sourceId, profile, confirmBudget = false }) {
   const p = await store.read(projectId);
   const scene = sceneOf(p, sceneId);
   const a = slot(p, sceneId);
@@ -150,9 +151,13 @@ export async function startImage(projectId, sceneId, { provider, model, prompt, 
     refs: names,
     status: "queued",
     prompt: finalPrompt,
+    negative: op === "edit" ? "" : p.presets.negative ?? "",
+    ...profileOf(profile),
+    params: { aspect: p.presets.format },
     cost: estimateCost(provider, "image", model),
     createdAt: new Date().toISOString(),
   };
+  if (paid(provider)) checkBudget(p, item.cost, { confirmBudget });
   return runAsset(projectId, sceneId, "images", item, async () => {
     const sourceBuf = source ? await fs.readFile(store.projectFile(projectId, source.file)) : null;
     const buf = await generateImage(provider, { model, prompt: finalPrompt, negative: op === "edit" ? "" : p.presets.negative, aspect: p.presets.format, refs, source: sourceBuf });
@@ -193,8 +198,9 @@ async function cutSource(file, { start = 0, length = null, maxSeconds = null }) 
  *   op "extend":   source clip continued by `addSeconds`
  */
 export async function startVideo(projectId, sceneId, body) {
-  const { provider, model, prompt, imageId, op = "generate" } = body;
+  const { provider, model, prompt, imageId, op = "generate", confirmBudget = false } = body;
   if (op === "edit" || op === "extend") return startVideoEdit(projectId, sceneId, body);
+  if (op === "final") return startFinal(projectId, sceneId, body);
   const p = await store.read(projectId);
   const scene = sceneOf(p, sceneId);
   const a = slot(p, sceneId);
@@ -204,40 +210,101 @@ export async function startVideo(projectId, sceneId, body) {
     throw fail(400, "Tee ensin kohtauksen avainkuva (tuotantotapa: kuva → video).");
   }
   const finalPrompt = prompt?.trim() || scene.prompts?.video?.trim() || videoPrompt(p, scene, { fromImage: Boolean(image) });
-  const seconds = scene.seconds;
   const { names, refs } = await refsFor(scene);
+  return runVideo(p, scene, { provider, model, prompt: finalPrompt, image, names, refs, ...pickResolution(provider, model, body), confirmBudget });
+}
+
+/** A profile tag for a take: "draft" (cheap preview), "final", or none. */
+function profileOf(profile) {
+  if (profile === undefined || profile === null || profile === "") return {};
+  if (!PROFILES.includes(profile)) throw fail(400, "tuntematon profiili (draft tai final)");
+  return { profile };
+}
+
+/**
+ * The resolution and profile of a new clip. A draft defaults to the model's cheapest resolution,
+ * anything else to its best; an explicit resolution must be one the catalog lists for the model.
+ */
+function pickResolution(provider, model, { resolution, profile } = {}) {
+  const options = resolutionsOf(provider, model);
+  if (resolution && !options.some((o) => o.resolution === resolution)) {
+    throw fail(400, `Malli ${model} ei tarjoa tarkkuutta ${resolution} (vaihtoehdot: ${options.map((o) => o.resolution).join(", ")}).`);
+  }
+  const chosen = resolution || (profile === "draft" ? options[0] : options.at(-1)).resolution;
+  return { resolution: chosen, ...profileOf(profile) };
+}
+
+/** Starts one generated clip: the shared part of a new clip and a final made from a draft. */
+async function runVideo(p, scene, { provider, model, prompt, image, names, refs, resolution, profile, parentId = null, confirmBudget = false }) {
+  const seconds = scene.seconds;
   const item = {
     id: store.newId("v"),
     provider,
     model,
-    op,
+    op: "generate",
+    ...(profile ? { profile } : {}),
+    ...(parentId ? { parentId } : {}),
     status: "queued",
-    prompt: finalPrompt,
+    prompt,
     fromImage: image?.id ?? null,
     refs: names,
     seconds,
-    cost: estimateCost(provider, "video", model, { seconds }),
+    params: { resolution, aspect: p.presets.format, nativeAudio: has(p.presets, "sound", "nativeAudio") },
+    cost: estimateCost(provider, "video", model, { seconds, resolution }),
     createdAt: new Date().toISOString(),
   };
-  return runAsset(projectId, sceneId, "videos", item, async (onProgress) => {
-    const imageBuf = image ? await fs.readFile(store.projectFile(projectId, image.file)) : null;
+  if (paid(provider)) checkBudget(p, item.cost, { confirmBudget });
+  return runAsset(p.id, scene.id, "videos", item, async (onProgress) => {
+    const imageBuf = image ? await fs.readFile(store.projectFile(p.id, image.file)) : null;
     const buf = await generateVideo(provider, {
-      op,
+      op: "generate",
       model,
-      prompt: finalPrompt,
+      prompt,
       image: imageBuf,
       refs,
       seconds,
       aspect: p.presets.format,
-      audio: has(p.presets, "sound", "nativeAudio"),
+      audio: item.params.nativeAudio,
+      resolution,
       onProgress,
     });
-    const file = await store.saveMedia(projectId, `${sceneId}-${item.id}.mp4`, buf);
-    return { file, duration: await probeDuration(store.projectFile(projectId, file)) };
+    const file = await store.saveMedia(p.id, `${scene.id}-${item.id}.mp4`, buf);
+    return { file, duration: await probeDuration(store.projectFile(p.id, file)) };
   });
 }
 
-async function startVideoEdit(projectId, sceneId, { provider, model, prompt, op, assetId, refId, start = 0, length = null, addSeconds = 5 }) {
+/**
+ * Final clip from an approved draft: the draft's prompt, keyframe and references, sent again to
+ * the chosen engine at a final resolution (default: the draft's engine at its best resolution).
+ * The result is a new take, not an upscale: providers take no seed here, so it will differ.
+ */
+async function startFinal(projectId, sceneId, { parentId, provider, model, resolution, confirmBudget = false }) {
+  const p = await store.read(projectId);
+  const scene = sceneOf(p, sceneId);
+  const a = slot(p, sceneId);
+  const draft = a.videos.find((x) => x.id === parentId && x.status === "done");
+  if (!draft) throw fail(400, "Valitse valmis luonnos, josta lopullinen versio tehdään.");
+  if (draft.op !== "generate") throw fail(400, "Lopullisen version voi tehdä vain generoidusta klipistä (ei muokatusta, jatketusta tai tuodusta).");
+  if (draft.review?.state !== "approved") throw fail(400, "Hyväksy luonnos ensin.");
+  const engine = { provider: provider || draft.provider, model: model || draft.model };
+  const image = draft.fromImage ? a.images.find((x) => x.id === draft.fromImage && x.status === "done") ?? null : null;
+  if (draft.fromImage && !image) throw fail(400, "Luonnoksen avainkuva on poistettu: lopullista versiota ei voi tehdä samoista lähtötiedoista.");
+  // The draft's references by name, so a later change to the scene text does not change the final.
+  const all = library.list().filter((r) => (draft.refs ?? []).includes(r.name));
+  const refs = await library.loadForInference(all);
+  return runVideo(p, scene, {
+    ...engine,
+    prompt: draft.prompt,
+    image,
+    names: all.map((r) => r.name),
+    refs,
+    ...pickResolution(engine.provider, engine.model, { resolution, profile: "final" }),
+    parentId: draft.id,
+    confirmBudget,
+  });
+}
+
+async function startVideoEdit(projectId, sceneId, { provider, model, prompt, op, assetId, refId, start = 0, length = null, addSeconds = 5, profile, confirmBudget = false }) {
   const p = await store.read(projectId);
   const scene = sceneOf(p, sceneId);
   if (!prompt?.trim()) throw fail(400, op === "edit" ? "Kirjoita muutosohje, esim. \"auto on punainen Ferrari 458, kaikki muu ennallaan\"." : "Kerro mitä jatkossa tapahtuu.");
@@ -257,9 +324,12 @@ async function startVideoEdit(projectId, sceneId, { provider, model, prompt, op,
     status: "queued",
     prompt: prompt.trim(),
     seconds: op === "extend" ? add : null,
+    ...profileOf(profile),
+    parentId: src.kind === "asset" ? src.id : null,
     cost: estimateCost(provider, "video", model, { seconds: op === "extend" ? add : Math.min(limit ?? 10, Number(length) || src.duration || 5) }),
     createdAt: new Date().toISOString(),
   };
+  if (paid(provider)) checkBudget(p, item.cost, { confirmBudget });
   return runAsset(projectId, sceneId, "videos", item, async (onProgress) => {
     const cut = await cutSource(src.file, { start, length, maxSeconds: limit });
     const buf = await generateVideo(provider, { op, model, prompt: item.prompt, video: cut.buffer, refs, seconds: add, aspect: p.presets.format, onProgress });
@@ -273,7 +343,7 @@ async function startVideoEdit(projectId, sceneId, { provider, model, prompt, op,
  * mouths the user's own recordings of the scene. Paid (ElevenLabs Lipsync): needs confirmCost.
  * `focus` (fractions of the frame) sends only the speaker's head, enlarged, when the face is small.
  */
-export async function startLipsync(projectId, sceneId, { assetId, confirmCost = false, focus } = {}) {
+export async function startLipsync(projectId, sceneId, { assetId, confirmCost = false, confirmBudget = false, focus } = {}) {
   let box;
   try {
     box = parseFocus(focus);
@@ -289,13 +359,15 @@ export async function startLipsync(projectId, sceneId, { assetId, confirmCost = 
   const window = speechWindow(lines, src.duration || scene.seconds);
   if (!window) throw fail(400, "Repliikki ei osu klipin ajalle.");
   const cost = Math.round(window.length * LIPSYNC_PRICE_PER_SECOND * 100) / 100;
-  if (!confirmCost) throw fail(409, `Huulisynkka (${window.length.toFixed(1)} s) maksaa arviolta $${cost.toFixed(2)}: vahvista kustannus ensin.`);
+  if (!confirmCost) throw fail(409, `Huulisynkka (${window.length.toFixed(1)} s) maksaa arviolta ${cost.toFixed(2)}: vahvista kustannus ensin.`);
+  checkBudget(p, cost, { confirmBudget });
   const item = {
     id: store.newId("v"),
     provider: "elevenlabs",
     model: LIPSYNC_MODEL,
     op: "lipsync",
     source: { kind: "asset", id: src.id, label: "kohtauksen klippi" },
+    parentId: src.id,
     window,
     ...(box ? { focus: box } : {}),
     status: "queued",
@@ -363,12 +435,13 @@ export async function sceneFromRef(projectId, refId) {
   return sceneId;
 }
 
-export async function startAudio(projectId, sceneId, { provider, model, voice, text }) {
+export async function startAudio(projectId, sceneId, { provider, model, voice, text, confirmBudget = false }) {
   const p = await store.read(projectId);
   const scene = sceneOf(p, sceneId);
   const finalText = text?.trim() || narrationText(scene);
   if (!finalText) throw Object.assign(new Error("Kohtauksella ei ole kertojatekstiä."), { status: 400 });
-  const item = { id: store.newId("a"), provider, model, voice, status: "queued", text: finalText, createdAt: new Date().toISOString() };
+  const item = { id: store.newId("a"), provider, model, voice, status: "queued", text: finalText, cost: estimateCost(provider, "audio", model, { chars: finalText.length }), createdAt: new Date().toISOString() };
+  if (paid(provider)) checkBudget(p, item.cost, { confirmBudget });
   return runAsset(projectId, sceneId, "audio", item, async () => {
     const { buffer, ext } = await generateSpeech(provider, { model, voice, text: finalText });
     const file = await store.saveMedia(projectId, `${sceneId}-${item.id}.${ext}`, buffer);
@@ -425,7 +498,8 @@ export function productionPlan(p) {
  * the export; `onlyApproved` limits it to scenes marked checked. `dryRun` returns what would
  * start and its estimated cost without starting anything.
  */
-export async function startAll(projectId, { kinds = ["image", "video", "audio"], onlyApproved = false, dryRun = false, confirmCost = false } = {}) {
+export async function startAll(projectId, { kinds = ["image", "video", "audio"], onlyApproved = false, dryRun = false, confirmCost = false, confirmBudget = false, profile } = {}) {
+  profileOf(profile);
   const p = await store.read(projectId);
   if (!p.script) throw Object.assign(new Error("Tee ensin käsikirjoitus."), { status: 400 });
   const pr = p.providers;
@@ -438,10 +512,13 @@ export async function startAll(projectId, { kinds = ["image", "video", "audio"],
       for (const c of pr.image) planned.push({ sceneId: scene.id, kind: "image", ...c, cost: estimateCost(c.provider, "image", c.model) });
     }
     if (kinds.includes("video") && p.presets.mode !== "stills" && !hasDone(a.videos)) {
-      for (const c of pr.video) planned.push({ sceneId: scene.id, kind: "video", ...c, cost: estimateCost(c.provider, "video", c.model, { seconds: scene.seconds }) });
+      for (const c of pr.video) {
+        const { resolution } = pickResolution(c.provider, c.model, { profile });
+        planned.push({ sceneId: scene.id, kind: "video", ...c, resolution, cost: estimateCost(c.provider, "video", c.model, { seconds: scene.seconds, resolution }) });
+      }
     }
     if (kinds.includes("audio") && has(p.presets, "sound", "narration") && narrationText(scene) && !hasDone(a.audio)) {
-      planned.push({ sceneId: scene.id, kind: "audio", ...pr.audio, cost: estimateCost(pr.audio.provider, "audio", pr.audio.model) });
+      planned.push({ sceneId: scene.id, kind: "audio", ...pr.audio, cost: estimateCost(pr.audio.provider, "audio", pr.audio.model, { chars: narrationText(scene).length }) });
     }
   }
   const summary = {
@@ -456,22 +533,24 @@ export async function startAll(projectId, { kinds = ["image", "video", "audio"],
   if (dryRun) return { ...summary, started: [] };
   // A batch that costs money starts only after the user has seen the estimate (dryRun) and confirmed.
   if (summary.paid && !confirmCost) {
-    throw Object.assign(new Error(`Erä maksaa arviolta $${summary.total.toFixed(2)}: vahvista kustannus ensin.`), { status: 409 });
+    throw Object.assign(new Error(`Erä maksaa arviolta ${summary.total.toFixed(2)}: vahvista kustannus ensin.`), { status: 409 });
   }
+  // The whole batch is checked against the budget once; its jobs then skip the per-job check.
+  if (summary.paid) checkBudget(p, summary.unknownCost ? null : summary.total, { confirmBudget });
   const started = [];
   for (const job of planned) {
-    if (job.kind === "image") started.push(await startImage(projectId, job.sceneId, job));
-    if (job.kind === "audio") started.push(await startAudio(projectId, job.sceneId, job));
+    if (job.kind === "image") started.push(await startImage(projectId, job.sceneId, { ...job, profile, confirmBudget: true }));
+    if (job.kind === "audio") started.push(await startAudio(projectId, job.sceneId, { ...job, confirmBudget: true }));
   }
   if (summary.videos) {
     // Video waits for the keyframes in image→video mode: started by startVideosWhenReady.
-    started.push(...(await startVideosWhenReady(projectId, { sceneIds: new Set(planned.filter((x) => x.kind === "video").map((x) => x.sceneId)) })));
+    started.push(...(await startVideosWhenReady(projectId, { sceneIds: new Set(planned.filter((x) => x.kind === "video").map((x) => x.sceneId)), profile, confirmBudget: true })));
   }
   return { ...summary, started };
 }
 
 /** Starts the video for scenes whose selected keyframe is done (or any scene in text→video). */
-export async function startVideosWhenReady(projectId, { waitMs = 10 * 60_000, sceneIds = null } = {}) {
+export async function startVideosWhenReady(projectId, { waitMs = 10 * 60_000, sceneIds = null, profile, confirmBudget = false } = {}) {
   const deadline = Date.now() + waitMs;
   const started = [];
   const pending = new Set();
@@ -490,7 +569,7 @@ export async function startVideosWhenReady(projectId, { waitMs = 10 * 60_000, sc
       if (p.presets.mode === "text2video" || img) {
         pending.delete(sceneId);
         for (const c of p.providers.video) {
-          started.push(await startVideo(projectId, sceneId, { ...c, imageId: img?.id }).catch((err) => ({ error: err.message })));
+          started.push(await startVideo(projectId, sceneId, { ...c, imageId: img?.id, profile, confirmBudget }).catch((err) => ({ error: err.message })));
         }
       } else if (imgFailed || a.images.length === 0) {
         pending.delete(sceneId);
@@ -530,13 +609,14 @@ async function runSoundtrack(projectId, list, item, work, onDone) {
 }
 
 /** Background music for the whole film from the section plan. Paid engines need confirmCost. */
-export async function startMusic(projectId, { confirmCost = false } = {}) {
+export async function startMusic(projectId, { confirmCost = false, confirmBudget = false } = {}) {
   const p = await store.read(projectId);
   const st = soundtrack.soundtrackOf(p);
   const plan = soundtrack.soundtrackPlan(p);
   if (!plan.sections.length) throw fail(400, "Lisää ensin vähintään yksi musiikkiosio.");
   if (plan.problems.length) throw fail(400, plan.problems.join(" "));
-  if (paid(st.provider) && !confirmCost) throw fail(409, `Musiikki maksaa arviolta $${(plan.musicCost ?? 0).toFixed(2)}: vahvista kustannus ensin.`);
+  if (paid(st.provider) && !confirmCost) throw fail(409, `Musiikki maksaa arviolta ${(plan.musicCost ?? 0).toFixed(2)}: vahvista kustannus ensin.`);
+  if (paid(st.provider)) checkBudget(p, plan.musicCost, { confirmBudget });
   const item = {
     id: store.newId("m"),
     provider: st.provider,
@@ -561,7 +641,7 @@ export async function startMusic(projectId, { confirmCost = false } = {}) {
 }
 
 /** Sound effects: the one named, or every effect that has no finished take yet. */
-export async function startEffects(projectId, { effectId, confirmCost = false } = {}) {
+export async function startEffects(projectId, { effectId, confirmCost = false, confirmBudget = false } = {}) {
   const p = await store.read(projectId);
   const st = soundtrack.soundtrackOf(p);
   const media = p.soundtrackMedia?.effects ?? {};
@@ -572,7 +652,8 @@ export async function startEffects(projectId, { effectId, confirmCost = false } 
     .filter((e) => e.text?.trim());
   if (!targets.length) throw fail(400, effectId ? "Efektiltä puuttuu kuvaus." : "Ei tehtäviä efektejä.");
   const cost = targets.reduce((n, e) => n + (estimateCost(st.provider, "sfx", st.sfxModel, { seconds: soundtrack.takeSeconds(e) }) ?? 0), 0);
-  if (paid(st.provider) && !confirmCost) throw fail(409, `Efektit maksavat arviolta $${cost.toFixed(2)}: vahvista kustannus ensin.`);
+  if (paid(st.provider) && !confirmCost) throw fail(409, `Efektit maksavat arviolta ${cost.toFixed(2)}: vahvista kustannus ensin.`);
+  if (paid(st.provider)) checkBudget(p, cost, { confirmBudget });
   const started = [];
   for (const e of targets) {
     const item = {

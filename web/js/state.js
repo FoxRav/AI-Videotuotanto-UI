@@ -1,6 +1,6 @@
 // App state and actions. Views read `state` and call `actions`; every change ends in
 // `refresh(regions)`, which app.js wires to the region renderers.
-import { api } from "./api.js";
+import { api, overBudget } from "./api.js";
 import { debounce, toast } from "./dom.js";
 
 export const state = {
@@ -179,7 +179,11 @@ async function poll() {
   else loadProjectList();
 }
 
-/** Runs an API call that starts work, then reloads the project and polls. */
+/**
+ * Runs an API call that starts work, then reloads the project and polls. When the server says
+ * the start would take the project over its budget, the user is asked and the call is sent
+ * again with the overrun confirmed.
+ */
 export async function start(promise, okMessage) {
   try {
     await flushSaves();
@@ -190,6 +194,9 @@ export async function start(promise, okMessage) {
     schedulePoll(800);
     return result;
   } catch (err) {
+    if (/vahvista budjetti/i.test(err.message) && confirm(`${err.message.replace(/[.:]?\s*vahvista budjetti ensin\.?$/i, ".")}\n\nKäynnistetäänkö silti?`)) {
+      return start(() => overBudget(promise), okMessage);
+    }
     toast(err.message, "error");
     return null;
   }
@@ -201,19 +208,19 @@ export const money = (usd) => (usd === null || usd === undefined ? "hinta ei tie
  * Starts a batch (missing images, clips, voices). Asks the server first what it would start;
  * anything that costs money runs only after the user confirms the estimate.
  */
-export async function runBatch({ onlyApproved = false } = {}) {
+export async function runBatch({ onlyApproved = false, profile } = {}) {
   const p = state.project;
   try {
     await flushSaves();
     const kinds = ["image", "video", "audio"];
-    const plan = await api.generateAll(p.id, { kinds, onlyApproved, dryRun: true });
+    const plan = await api.generateAll(p.id, { kinds, onlyApproved, dryRun: true, profile });
     if (!plan.jobs) return toast(onlyApproved ? "Tarkistetuilla kohtauksilla ei ole puuttuvia osia." : "Ei puuttuvia osia.");
     const parts = [plan.images && `${plan.images} kuvaa`, plan.videos && `${plan.videos} klippiä`, plan.audio && `${plan.audio} ääntä`].filter(Boolean).join(", ");
     if (plan.paid) {
       const unknown = plan.unknownCost ? ` + ${plan.unknownCost} työtä, joiden hintaa ei tiedetä` : "";
       if (!confirm(`Tämä käynnistää ${parts} maksullisilla API-pinnoilla.\n\nArvio: $${plan.total.toFixed(2)}${unknown}.\n\nJatketaanko?`)) return;
     }
-    await start(() => api.generateAll(p.id, { kinds, onlyApproved, confirmCost: plan.paid }), `Jonossa: ${parts}`);
+    await start(() => api.generateAll(p.id, { kinds, onlyApproved, confirmCost: plan.paid, profile }), `Jonossa: ${parts}`);
   } catch (err) {
     toast(err.message, "error");
   }

@@ -1,6 +1,6 @@
 # Project context — Videotuotanto
 
-Status: current. Owner: Product Owner (see [runtime mapping](RUNTIME.md)). Last verified: 2026-12-24 (on top of commit dc7754c).
+Status: current. Owner: Product Owner (see [runtime mapping](RUNTIME.md)). Last verified: 2026-12-24 (on top of commit d8abf66).
 Adopted bootstrap: 2.6.1 from <https://github.com/FoxRav/project-bootstrap>, revision
 `b1ca82fa02398dffa61bd4eb067fbed884e95f29`, copied without `.git`. Local deviations: the
 template's `scripts/bootstrap.py` and its `tests/` were removed (they validate the template
@@ -116,6 +116,26 @@ Christmas film's K9 was made this way: eight bursts on the music's beats, the so
 placed at the same moments. Run `node scripts/firework-words.js <spec.json>` (the spec format is
 at the top of the file; `--frame <s> <out.png>` renders one frame for checking).
 
+Takes, costs and draft → final (2026-12-24, [WP-002](WORK/WP-002_OTOKSET_KUSTANNUKSET.md)):
+every generated image and clip is a take with an optional `profile` ("draft" = cheap preview,
+"final"), `parentId` (the take it was made from), `params` (resolution, aspect), a `review`
+(approved / rejected with a reason / pending) and an estimated `cost`; `costActual` and the
+project's `costsConfirmed` hold invoice-confirmed sums apart from estimates. A draft clip asks
+for the model's cheapest resolution listed in the catalog (`kinds.video.resolutions`; xAI
+grok-imagine-video-1.5: 480p $0.08/s, 720p $0.14/s; 480p run live 2026-12-24: a 5 s text → video draft
+came back as 848×480, 24 fps, H.264 in 29 s, estimate $0.40, billed amount not yet checked); "Tee lopullinen"
+on an approved draft sends the draft's prompt, keyframe and references (by name) again at the
+final resolution. It is a new take, not an upscale: no adapter sends a seed, so it will differ.
+"Poista" keeps the take's record in `project.archive.takes`. `server/costs.js` derives the cost
+summary from all of this (`derived.costs`, `GET /costs`): spent, running, remaining against
+`project.budget`, forecast, per used shot / approved take / finished second, per model with its
+approval rate, draft vs final. Requests refused before any work (HTTP 400/401/402/403/404/413/415/422/429)
+are not counted as spend; other failures are. With a budget, every paid start that would go over
+it, or whose price is unknown, is refused (409 "vahvista budjetti") until the user confirms.
+The first measurement (Christmas film, estimates): $12.10, $1.28 per used shot, 5.4 generations
+per used shot; the external reference is 5.81 € per used shot. Gap analysis and open decisions:
+[GAP-002](WORK/GAP-002_TUOTANTOPUTKI.md); plan: [ROADMAP](ROADMAP.md).
+
 Own recordings (2026-12-23): the user's takes were recorded at phone/headset quality — every
 original stops at 7.3–8.5 kHz (16 kHz sampling) — which is what sounded amateur next to the music.
 `script.voicePolish = "studio"` gives them a studio treatment in the export (`polished` in
@@ -185,11 +205,12 @@ with Node's `fetch`. ffmpeg does test clips, stills-with-zoom and export.
 - [server/render.js](../server/render.js): timeline → normalised segments → concat → optional subtitle burn.
 - [server/store.js](../server/store.js): `local-data/projects/<id>/{project.json,media/,exports/}`, per-project serialised atomic writes.
 - [server/lipsync.js](../server/lipsync.js): lip sync of a scene clip to the user's own recordings (speech window, drive audio, ElevenLabs Lipsync, the speaker's patch laid back, focus crop).
+- [server/costs.js](../server/costs.js): takes as flat records (scene variants, soundtrack, character voices, archive), the cost summary, the budget check, review/budget/confirmed-cost validation.
 - [server/publish.js](../server/publish.js): publishing an export to `local-data/julkaisut/NN-slug/` (`PUBLISH_DIR`): a number per project kept in `project.publish`, a readable file name, `tiedot.txt` with platform notes; opens the folder in the file manager. Nothing is uploaded.
 - [scripts/firework-words.js](../scripts/firework-words.js): stand-alone renderer of firework bursts that form words (a silent clip to import into a scene).
 - [server/library.js](../server/library.js): reference library `local-data/library/{library.json,media/}` shared by all projects; name matching (`mentions`, `sceneRefs`: mentioned unless `scene.refOff`, plus pinned `scene.refIds`); uploads normalised (videos → H.264 MP4 + poster).
 - [server/providers/refs.js](../server/providers/refs.js): packs source + reference pictures into each provider's input limit and writes the sentence that names each picture.
-- [web/](../web/): `index.html`, `styles.css`, `js/` (state, brief, refs, engines, storyboard, inspector, timeline).
+- [web/](../web/): `index.html`, `styles.css`, `js/` (state, brief, refs, engines, storyboard, inspector, timeline, plan, costs).
 
 Data flow: story + presets → text provider with `SCRIPT_SCHEMA` → `project.script` →
 per scene `imagePrompt` → image provider → `media/` → `videoPrompt` (+ keyframe in
@@ -270,7 +291,8 @@ Skills: route UI work through [ui-design](../skills/ui-design/SKILL.md) and the 
 | Test commands and applicability | [TESTING.md](TESTING.md) |
 | Security / operations | This file, below |
 | Glossary | This file, below |
-| Active work | [WP-001 first live provider runs](WORK/WP-001_LIVE_PROVIDER_RUNS.md) |
+| Active work | [ROADMAP](ROADMAP.md): [WP-001 first live provider runs](WORK/WP-001_LIVE_PROVIDER_RUNS.md), [WP-002 takes, costs, draft → final](WORK/WP-002_OTOKSET_KUSTANNUKSET.md) |
+| Gap analysis (2026-12-24) | [GAP-002 production pipeline](WORK/GAP-002_TUOTANTOPUTKI.md) |
 
 ## Domain terminology
 
@@ -283,6 +305,10 @@ image→video mode. **Versio (variant):** one generated image/clip/voice; one pe
 **Viite (reference):** a named picture set or video in the shared library, attached to
 inference wherever its name appears. **Muokkaus (edit):** a new variant made from an existing
 picture or clip and an instruction. **Jatko (extend):** a clip continued by a provider.
+**Otos (take):** one generated image or clip of a scene, with its review and cost. **Luonnos
+(draft):** a cheap preview take. **Lopullinen (final):** a take made for the film, usually from an
+approved draft. **Käytetty otos (used shot):** the clip or image selected for an included scene.
+**Budjetti:** the project's spending limit in USD (estimates).
 
 ## Security and operations
 
@@ -297,7 +323,7 @@ UI. The server listens on 127.0.0.1 by default. Backups: none; `local-data/` is 
 
 Run: `npm install`, `npm start`. Version 0.1.0 in `package.json`; no changelog for the app
 yet. The Product Owner initialises Git and performs commits and pushes manually; agents
-prepare messages and commands under the bootstrap's Git authority rule. Remote: <https://github.com/FoxRav/AI-Videotuotanto-UI> (private), branch `main`; the
+prepare messages and commands under the bootstrap's Git authority rule. Remote: <https://github.com/FoxRav/AI-Videotuotanto-UI> (**public**, MIT), branch `main`; the
 first commit and push were made by the agent on the Product Owner's explicit request (2026-12-23).
 
 ## Open questions

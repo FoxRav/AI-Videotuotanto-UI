@@ -19,6 +19,7 @@ import * as aivoices from "./aivoices.js";
 import { key as providerKey, hasKey } from "./providers/keys.js";
 import { exportVideo, timeline } from "./render.js";
 import { openFolder, publishExport, publishPath } from "./publish.js";
+import * as costs from "./costs.js";
 
 const WEB = path.join(ROOT, "web");
 const TYPES = {
@@ -124,6 +125,7 @@ function view(p) {
       storyRefs: library.refsIn(`${p.story}\n${p.presets?.extra ?? ""}`, refs).map((r) => r.id),
       sceneRefs,
       publishPath: publishPath(p),
+      costs: costs.summary(p),
       timeline: timeline(p).map((t) => ({
         sceneId: t.scene.id,
         seconds: t.scene.seconds,
@@ -210,7 +212,7 @@ const routes = [
     view(await aivoices.removeGenerated(m[1], m[2], Number(m[3])))],
   ["GET", /^\/api\/projects\/([a-z0-9-]+)\/voices\/plan$/, async (m) => ({ plan: aivoices.voicePlan(await store.read(m[1])), fx: Object.fromEntries(Object.entries(aivoices.FX).map(([k, v]) => [k, v.name])) })],
   ["POST", /^\/api\/projects\/([a-z0-9-]+)\/voices\/generate$/, async (m, body) => {
-    const r = await aivoices.generateAll(m[1], { dryRun: body.dryRun === true, confirmCost: body.confirmCost === true });
+    const r = await aivoices.generateAll(m[1], { dryRun: body.dryRun === true, confirmCost: body.confirmCost === true, confirmBudget: body.confirmBudget === true });
     return { plan: r.plan, errors: r.errors ?? [], project: view(r.project) };
   }],
   ["POST", /^\/api\/projects\/([a-z0-9-]+)\/voices\/recolour$/, async (m) => view(await aivoices.recolourAll(m[1]))],
@@ -228,11 +230,12 @@ const routes = [
   }, { raw: true }],
   ["POST", /^\/api\/projects\/([a-z0-9-]+)\/scenes\/([a-z0-9-]+)\/(image|video|audio)$/, async (m, body) => {
     const fn = { image: jobs.startImage, video: jobs.startVideo, audio: jobs.startAudio }[m[3]];
-    if (!body.provider || !body.model) throw new HttpError(400, "valitse API-pinta ja malli");
-    return { item: await fn(m[1], m[2], body) };
+    // A final made from a draft may keep the draft's engine.
+    if ((!body.provider || !body.model) && body.op !== "final") throw new HttpError(400, "valitse API-pinta ja malli");
+    return { item: await fn(m[1], m[2], { ...body, confirmBudget: body.confirmBudget === true }) };
   }],
   ["POST", /^\/api\/projects\/([a-z0-9-]+)\/scenes\/([a-z0-9-]+)\/lipsync$/, async (m, body) => ({
-    item: await jobs.startLipsync(m[1], m[2], { assetId: typeof body.assetId === "string" ? body.assetId : undefined, confirmCost: body.confirmCost === true, focus: body.focus }),
+    item: await jobs.startLipsync(m[1], m[2], { assetId: typeof body.assetId === "string" ? body.assetId : undefined, confirmCost: body.confirmCost === true, confirmBudget: body.confirmBudget === true, focus: body.focus }),
   })],
   ["POST", /^\/api\/projects\/([a-z0-9-]+)\/scenes\/([a-z0-9-]+)\/select$/, async (m, body) =>
     view(
@@ -250,12 +253,40 @@ const routes = [
         if (!a) return;
         for (const list of ["images", "videos", "audio"]) {
           const item = a[list].find((x) => x.id === m[3]);
-          if (item?.file) fs.rm(store.projectFile(m[1], item.file), { force: true }, () => {});
+          if (!item) continue;
+          if (item.file) fs.rm(store.projectFile(m[1], item.file), { force: true }, () => {});
           a[list] = a[list].filter((x) => x.id !== m[3]);
+          // The file goes, the record stays: costs and the generation history keep every take.
+          const { file, ...record } = item;
+          (p.archive ??= { takes: [] }).takes.push({ ...record, sceneId: m[2], kind: { images: "image", videos: "video", audio: "audio" }[list], deletedAt: new Date().toISOString() });
         }
         for (const k of Object.keys(a.selected)) if (a.selected[k] === m[3]) a.selected[k] = null;
       }),
     )],
+  // Review of a take (approve / reject with a reason / back to pending) and its confirmed cost.
+  ["POST", /^\/api\/projects\/([a-z0-9-]+)\/scenes\/([a-z0-9-]+)\/assets\/([a-z0-9-]+)\/review$/, async (m, body) => {
+    const patch = costs.reviewPatch(body);
+    return view(
+      await store.update(m[1], (p) => {
+        const a = p.assets[m[2]];
+        const item = a && ["images", "videos", "audio"].map((l) => a[l].find((x) => x.id === m[3])).find(Boolean);
+        if (!item) throw new HttpError(404, "versiota ei löydy");
+        if (patch.review && item.status !== "done") throw new HttpError(400, "vain valmiin version voi hyväksyä tai hylätä");
+        Object.assign(item, patch);
+      }),
+    );
+  }],
+  ["GET", /^\/api\/projects\/([a-z0-9-]+)\/costs$/, async (m) => {
+    const p = await store.read(m[1]);
+    return { summary: costs.summary(p), takes: costs.takes(p), confirmed: p.costsConfirmed ?? [] };
+  }],
+  ["PUT", /^\/api\/projects\/([a-z0-9-]+)\/budget$/, async (m, body) => view(await store.update(m[1], (p) => void (p.budget = costs.budgetValue(body))))],
+  ["POST", /^\/api\/projects\/([a-z0-9-]+)\/costs\/confirmed$/, async (m, body) => {
+    const entry = costs.confirmedEntry(body);
+    return view(await store.update(m[1], (p) => void (p.costsConfirmed ??= []).push(entry)));
+  }],
+  ["DELETE", /^\/api\/projects\/([a-z0-9-]+)\/costs\/confirmed\/([a-z0-9]+)$/, async (m) =>
+    view(await store.update(m[1], (p) => void (p.costsConfirmed = (p.costsConfirmed ?? []).filter((c) => c.id !== m[2]))))],
   // Reference library
   ["GET", /^\/api\/library$/, async () => ({ refs: library.list(), kinds: library.REF_KINDS })],
   ["POST", /^\/api\/library$/, async (_m, body) => ({ ref: await library.create(body) })],
@@ -268,9 +299,9 @@ const routes = [
   ["DELETE", /^\/api\/library\/(r-[a-f0-9]+)\/media\/([a-z0-9.-]+)$/, async (m) => ({ ref: await library.removeMedia(m[1], m[2]) })],
   ["PATCH", /^\/api\/library\/(r-[a-f0-9]+)\/media\/([a-z0-9.-]+)$/, async (m, body) => ({ ref: await library.setCaption(m[1], m[2], body.caption) })],
   ["GET", /^\/api\/projects\/([a-z0-9-]+)\/plan$/, async (m) => jobs.productionPlan(await store.read(m[1]))],
-  ["POST", /^\/api\/projects\/([a-z0-9-]+)\/soundtrack\/music$/, async (m, body) => ({ item: await jobs.startMusic(m[1], { confirmCost: body.confirmCost === true }) })],
+  ["POST", /^\/api\/projects\/([a-z0-9-]+)\/soundtrack\/music$/, async (m, body) => ({ item: await jobs.startMusic(m[1], { confirmCost: body.confirmCost === true, confirmBudget: body.confirmBudget === true }) })],
   ["POST", /^\/api\/projects\/([a-z0-9-]+)\/soundtrack\/effects$/, async (m, body) => ({
-    started: (await jobs.startEffects(m[1], { effectId: typeof body.effectId === "string" ? body.effectId : undefined, confirmCost: body.confirmCost === true })).length,
+    started: (await jobs.startEffects(m[1], { effectId: typeof body.effectId === "string" ? body.effectId : undefined, confirmCost: body.confirmCost === true, confirmBudget: body.confirmBudget === true })).length,
   })],
   ["POST", /^\/api\/projects\/([a-z0-9-]+)\/soundtrack\/select$/, async (m, body) =>
     view(
@@ -286,6 +317,8 @@ const routes = [
       onlyApproved: Boolean(body.onlyApproved),
       dryRun: Boolean(body.dryRun),
       confirmCost: body.confirmCost === true,
+      confirmBudget: body.confirmBudget === true,
+      profile: typeof body.profile === "string" && body.profile ? body.profile : undefined,
     });
     return { ...r, started: r.started.length };
   }],
