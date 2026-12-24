@@ -69,12 +69,37 @@ export function sectionTimes(project) {
   });
 }
 
-/** Effects with their absolute times: [{...effect, time}] (scene start + offset). */
+/** Longest take ElevenLabs makes (a background loop is this long at most, then repeats). */
+export const EFFECT_MAX = 30;
+
+/** The seconds to generate: an effect's own length; a background loop's, capped by its span. */
+export const takeSeconds = (e) => Math.min(EFFECT_MAX, Math.max(0.5, Number(e.seconds) || 2, 0), e.span ? Math.max(0.5, e.span) : EFFECT_MAX);
+
+/**
+ * An effect may play another effect's finished take (`source`: that effect's id) instead of one
+ * of its own: the same bang again at another moment, say. It is never generated and costs nothing.
+ */
+export const borrowsTake = (e) => typeof e?.source === "string" && e.source !== "" && e.source !== e.id;
+
+/** Playback speed of an effect's take, its pitch moving with it (a borrowed bang a little higher): 0.67–1.5. */
+export const effectRate = (e) => Math.min(1.5, Math.max(0.67, Number(e?.rate) || 1));
+
+/**
+ * Effects with their absolute times: [{...effect, time, span}] (scene start + offset). A
+ * background (`bed`: true) runs as a seamless loop from its scene to the end of `untilSceneId`
+ * (its own scene when unset or earlier): `span` is that length.
+ */
 export function effectTimes(project) {
   const { starts } = sceneStarts(project);
+  const ends = new Map((project.script?.scenes ?? []).filter((s) => starts.has(s.id)).map((s) => [s.id, starts.get(s.id) + s.seconds]));
   return soundtrackOf(project)
     .effects.filter((e) => starts.has(e.sceneId))
-    .map((e) => ({ ...e, time: starts.get(e.sceneId) + Math.max(0, Number(e.at) || 0) }));
+    .map((e) => {
+      const time = starts.get(e.sceneId) + Math.max(0, Number(e.at) || 0);
+      if (!e.bed) return { ...e, time };
+      const end = Math.max(ends.get(e.sceneId), ends.get(e.untilSceneId) ?? 0);
+      return { ...e, time, span: Math.max(0.5, Math.round((end - time) * 100) / 100) };
+    });
 }
 
 /** The ElevenLabs music_v1 composition plan for the current sections. */
@@ -101,8 +126,8 @@ export function soundtrackPlan(project) {
   const { total } = sceneStarts(project);
   const musicSeconds = sections.reduce((n, s) => n + s.seconds, 0);
   const musicCost = estimateCost(st.provider, "music", st.model, { seconds: musicSeconds });
-  const effectCost = effects.reduce((n, e) => {
-    const c = estimateCost(st.provider, "sfx", st.sfxModel, { seconds: Number(e.seconds) || 2 });
+  const effectCost = effects.filter((e) => !borrowsTake(e)).reduce((n, e) => {
+    const c = estimateCost(st.provider, "sfx", st.sfxModel, { seconds: takeSeconds(e) });
     return c === null || n === null ? null : n + c;
   }, 0);
   const problems = sections.filter((s) => s.problem).map((s) => `${s.name}: ${s.problem}`);
@@ -111,7 +136,7 @@ export function soundtrackPlan(project) {
     enabled: st.enabled,
     total,
     sections: sections.map(({ id, start, seconds, problem }) => ({ id, start, seconds, problem })),
-    effects: effects.map(({ id, time }) => ({ id, time })),
+    effects: effects.map(({ id, time, span }) => ({ id, time, span })),
     musicSeconds,
     musicCost,
     effectCost,

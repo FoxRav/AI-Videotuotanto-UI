@@ -9,7 +9,7 @@ import { generateText } from "./providers/text.js";
 import { generateImage } from "./providers/image.js";
 import { generateVideo } from "./providers/video.js";
 import { generateSpeech } from "./providers/audio.js";
-import { SCRIPT_SCHEMA, WRITER_SYSTEM, imagePrompt, narrationText, normaliseScript, videoPrompt, writerPrompt } from "./pipeline.js";
+import { SCRIPT_SCHEMA, WRITER_SYSTEM, fittedSeconds, imagePrompt, narrationText, normaliseScript, videoPrompt, writerPrompt } from "./pipeline.js";
 import { has } from "./presets.js";
 import * as store from "./store.js";
 import { probeDuration, toMp4 } from "./media.js";
@@ -17,6 +17,7 @@ import * as library from "./library.js";
 import * as soundtrack from "./soundtrack.js";
 import { voicePlan } from "./aivoices.js";
 import { generateEffect, generateMusic } from "./providers/music.js";
+import { LIPSYNC_MODEL, LIPSYNC_PRICE_PER_SECOND, lipsyncClip, ownLines, parseFocus, speechWindow } from "./lipsync.js";
 
 const LIMIT = Number(env("MAX_PARALLEL_JOBS", "3"));
 let running = 0;
@@ -108,7 +109,8 @@ async function runAsset(projectId, sceneId, listName, item, work) {
         if (it) Object.assign(it, fields);
         const sel = slot(p, sceneId).selected;
         const key = { images: "image", videos: "video", audio: "audio" }[listName];
-        if (fields.status === "done" && !sel[key]) sel[key] = item.id;
+        // A lip-synced clip replaces its source in the film as soon as it is ready.
+        if (fields.status === "done" && (!sel[key] || item.op === "lipsync")) sel[key] = item.id;
       });
     await patch({ status: "running", startedAt: new Date().toISOString() });
     try {
@@ -266,6 +268,52 @@ async function startVideoEdit(projectId, sceneId, { provider, model, prompt, op,
   });
 }
 
+/**
+ * Lip sync: a copy of a scene clip (default the selected one) in which the person on screen
+ * mouths the user's own recordings of the scene. Paid (ElevenLabs Lipsync): needs confirmCost.
+ * `focus` (fractions of the frame) sends only the speaker's head, enlarged, when the face is small.
+ */
+export async function startLipsync(projectId, sceneId, { assetId, confirmCost = false, focus } = {}) {
+  let box;
+  try {
+    box = parseFocus(focus);
+  } catch (err) {
+    throw fail(400, err.message);
+  }
+  const p = await store.read(projectId);
+  const scene = sceneOf(p, sceneId);
+  const src = videoSource(p, sceneId, { assetId });
+  if (src.kind !== "asset") throw fail(400, "Huulisynkka tehdään kohtauksen omaan klippiin.");
+  const lines = ownLines(scene);
+  if (!lines.length) throw fail(400, "Kohtauksessa ei ole omaa äänitystä, jota huulet seuraisivat.");
+  const window = speechWindow(lines, src.duration || scene.seconds);
+  if (!window) throw fail(400, "Repliikki ei osu klipin ajalle.");
+  const cost = Math.round(window.length * LIPSYNC_PRICE_PER_SECOND * 100) / 100;
+  if (!confirmCost) throw fail(409, `Huulisynkka (${window.length.toFixed(1)} s) maksaa arviolta $${cost.toFixed(2)}: vahvista kustannus ensin.`);
+  const item = {
+    id: store.newId("v"),
+    provider: "elevenlabs",
+    model: LIPSYNC_MODEL,
+    op: "lipsync",
+    source: { kind: "asset", id: src.id, label: "kohtauksen klippi" },
+    window,
+    ...(box ? { focus: box } : {}),
+    status: "queued",
+    cost,
+    createdAt: new Date().toISOString(),
+  };
+  return runAsset(projectId, sceneId, "videos", item, async (onProgress) => {
+    const r = await lipsyncClip({ clipFile: src.file, scene, projectId, polish: p.script?.voicePolish, focus: box, onProgress });
+    const file = await store.saveMedia(projectId, `${sceneId}-${item.id}.mp4`, r.buffer);
+    return {
+      file,
+      duration: await probeDuration(store.projectFile(projectId, file)),
+      region: r.region,
+      note: r.region ? `suu synkattu ${r.window.start.toFixed(1)}–${r.window.end.toFixed(1)} s` : "palvelu ei muuttanut kuvaa",
+    };
+  });
+}
+
 // --- imports: library media or an uploaded file straight into a scene -----------------------
 
 /** Adds a ready file to a scene as a done variant and selects it. */
@@ -279,7 +327,7 @@ export async function importIntoScene(projectId, sceneId, { kind, buffer, ext, d
     const a = slot(p, sceneId);
     a[list].push({ id, provider: "import", model: label, op: "import", status: "done", file, duration: duration ?? null, createdAt: now, finishedAt: now });
     a.selected[kind] = id;
-    if (fitSeconds && duration) scene.seconds = Math.max(1, Math.min(60, Math.round(duration)));
+    if (fitSeconds && duration) scene.seconds = fittedSeconds(scene.seconds, duration);
   });
 }
 
@@ -520,9 +568,10 @@ export async function startEffects(projectId, { effectId, confirmCost = false } 
   const targets = soundtrack
     .effectTimes(p)
     .filter((e) => (effectId ? e.id === effectId : !(media[e.id] ?? []).some((x) => x.status !== "error")))
+    .filter((e) => !soundtrack.borrowsTake(e))
     .filter((e) => e.text?.trim());
   if (!targets.length) throw fail(400, effectId ? "Efektiltä puuttuu kuvaus." : "Ei tehtäviä efektejä.");
-  const cost = targets.reduce((n, e) => n + (estimateCost(st.provider, "sfx", st.sfxModel, { seconds: Number(e.seconds) || 2 }) ?? 0), 0);
+  const cost = targets.reduce((n, e) => n + (estimateCost(st.provider, "sfx", st.sfxModel, { seconds: soundtrack.takeSeconds(e) }) ?? 0), 0);
   if (paid(st.provider) && !confirmCost) throw fail(409, `Efektit maksavat arviolta $${cost.toFixed(2)}: vahvista kustannus ensin.`);
   const started = [];
   for (const e of targets) {
@@ -532,8 +581,9 @@ export async function startEffects(projectId, { effectId, confirmCost = false } 
       model: st.sfxModel,
       status: "queued",
       text: e.text,
-      seconds: Number(e.seconds) || 2,
-      cost: estimateCost(st.provider, "sfx", st.sfxModel, { seconds: Number(e.seconds) || 2 }),
+      seconds: soundtrack.takeSeconds(e),
+      loop: Boolean(e.bed),
+      cost: estimateCost(st.provider, "sfx", st.sfxModel, { seconds: soundtrack.takeSeconds(e) }),
       createdAt: new Date().toISOString(),
     };
     started.push(
@@ -542,7 +592,7 @@ export async function startEffects(projectId, { effectId, confirmCost = false } 
         (x) => (soundtrackSlot(x).effects[e.id] ??= []),
         item,
         async () => {
-          const { buffer, ext } = await generateEffect(st.provider, { model: st.sfxModel, text: e.text, seconds: item.seconds });
+          const { buffer, ext } = await generateEffect(st.provider, { model: st.sfxModel, text: e.text, seconds: item.seconds, loop: item.loop });
           const file = await store.saveMedia(projectId, `sfx-${item.id}.${ext}`, buffer);
           return { file, duration: await probeDuration(store.projectFile(projectId, file)) };
         },

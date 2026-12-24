@@ -70,7 +70,7 @@ test("production plan, saved prompts and the paid-batch gate", { skip: !hasFfmpe
       providers: { ...x.providers, image: [{ provider: "xai", model: "grok-imagine-image-2.0" }], video: [{ provider: "xai", model: "grok-imagine-video-1.5" }] },
     });
     plan = await call("GET", `/api/projects/${p.id}/plan`);
-    assert.ok(Math.abs(plan.total - (2 * 0.04 + 9 * 0.08)) < 1e-9, `total ${plan.total}`);
+    assert.ok(Math.abs(plan.total - (2 * 0.04 + 9 * 0.14)) < 1e-9, `total ${plan.total}`); // 720p video
     const dry = await call("POST", `/api/projects/${p.id}/generate-all`, { dryRun: true });
     assert.equal(dry.images, 2);
     assert.equal(dry.videos, 2);

@@ -78,6 +78,7 @@ export function renderSoundtrack(plan) {
   const media = state.project.soundtrackMedia ?? { music: [], effects: {} };
   const timing = new Map((plan?.sections ?? []).map((s) => [s.id, s]));
   const fxTime = new Map((plan?.effects ?? []).map((e) => [e.id, e.time]));
+  const fxSpan = new Map((plan?.effects ?? []).map((e) => [e.id, e.span]));
   const first = scenes()[0]?.id ?? "";
   const nativeAudio = state.project.presets.sound?.includes("nativeAudio");
 
@@ -195,8 +196,15 @@ export function renderSoundtrack(plan) {
           { class: "plan-head" },
           sceneSelect(fx.sceneId, (v) => edit((x) => (x.effects[k].sceneId = v), true), `Efekti ${k + 1}: kohtaus`),
           h("label", { class: "secs" }, "+", h("input", { type: "number", min: 0, max: 60, step: 0.5, "aria-label": `Efekti ${k + 1}: alkaa sekuntia kohtauksen alusta`, value: fx.at, onchange: (e) => edit((x) => (x.effects[k].at = Math.max(0, Number(e.target.value) || 0)), true) }), "s"),
-          h("label", { class: "secs" }, h("input", { type: "number", min: 0.5, max: 30, step: 0.5, "aria-label": `Efekti ${k + 1}: kesto sekunteina`, value: fx.seconds, onchange: (e) => edit((x) => (x.effects[k].seconds = Math.min(30, Math.max(0.5, Number(e.target.value) || 2))), true) }), "s kesto"),
-          h("span", { class: "tc" }, fxTime.has(fx.id) ? `soi ${clock(fxTime.get(fx.id))}` : ""),
+          h("label", { class: "secs" }, h("input", { type: "number", min: 0.5, max: 30, step: 0.5, "aria-label": `Efekti ${k + 1}: ${fx.bed ? "silmukan pituus" : "kesto"} sekunteina`, value: fx.seconds, onchange: (e) => edit((x) => (x.effects[k].seconds = Math.min(30, Math.max(0.5, Number(e.target.value) || 2))), true) }), fx.bed ? "s silmukka" : "s kesto"),
+          h(
+            "label",
+            { class: "st-bed", title: "Ympäristöääni: soi saumattomana silmukkana valittuun kohtaukseen asti ja häipyy reunoilta" },
+            h("input", { type: "checkbox", checked: Boolean(fx.bed), onchange: (e) => edit((x) => (x.effects[k].bed = e.target.checked || undefined), true) }),
+            "Taustaääni",
+          ),
+          fx.bed ? h("span", { class: "st-until" }, "→", sceneSelect(fx.untilSceneId ?? fx.sceneId, (v) => edit((x) => (x.effects[k].untilSceneId = v), true), `Efekti ${k + 1}: soi tämän kohtauksen loppuun`)) : null,
+          h("span", { class: "tc" }, fxTime.has(fx.id) ? `soi ${clock(fxTime.get(fx.id))}${fxSpan.get(fx.id) ? `–${clock(fxTime.get(fx.id) + fxSpan.get(fx.id))}` : ""}` : ""),
           h("button", { type: "button", class: "btn small ghost", onclick: () => makeEffects(plan, fx.id) }, takes.length ? "Uusi otto" : "Luo"),
           h("button", { type: "button", class: "btn small ghost", "aria-label": `Poista efekti ${k + 1}`, onclick: () => edit((x) => x.effects.splice(k, 1), true) }, "✕"),
         ),

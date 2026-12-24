@@ -4,12 +4,14 @@ import assert from "node:assert/strict";
 import zlib from "node:zlib";
 import { parseEnv } from "../server/env.js";
 import { PRESET_GROUPS, QUICK_PRESETS, DEFAULT_PRESETS, option, sceneCount } from "../server/presets.js";
-import { SCRIPT_SCHEMA, imagePrompt, normaliseScript, srt, videoPrompt, writerInput } from "../server/pipeline.js";
+import { SCRIPT_SCHEMA, fittedSeconds, imagePrompt, normaliseScript, srt, videoPrompt, writerInput } from "../server/pipeline.js";
 import { PROVIDERS, estimateCost } from "../server/providers/catalog.js";
 import { describe as describeError, redact } from "../server/providers/http.js";
+import { byteplusBody, replicateVideoInput } from "../server/providers/video.js";
 import { gradientPng, mockText } from "../server/providers/mock.js";
 import { imageSize } from "../server/media.js";
 import { projectFile } from "../server/store.js";
+import { folderName, nextNumber, notes, publishPath, slug } from "../server/publish.js";
 
 const project = (presets = {}) => ({
   name: "Testi",
@@ -98,6 +100,39 @@ test("catalogue: unique ids, every provider has a kind, prices only where known"
   assert.ok(!PROVIDERS.find((p) => p.id === "openai").kinds.video, "Sora API was shut down 2026-09-24");
 });
 
+test("Seedance 2.0 (ModelArk): first-frame body, whole seconds 4–15, silent, price per second", () => {
+  const png = gradientPng(64, 36, "k6");
+  const body = byteplusBody({ model: "dreamina-seedance-2-0-260128", prompt: "Pukki hymyilee.", image: png, seconds: 12, aspect: "16:9", audio: false });
+  assert.equal(body.content[0].type, "text");
+  assert.equal(body.content[1].role, "first_frame");
+  assert.match(body.content[1].image_url.url, /^data:image\/png;base64,/);
+  assert.equal(body.duration, 12);
+  assert.equal(body.ratio, "16:9");
+  assert.equal(body.resolution, "720p");
+  assert.equal(body.generate_audio, false);
+  assert.equal(body.watermark, false);
+  assert.equal(byteplusBody({ model: "m", prompt: "p", seconds: 2.14, aspect: "4:5" }).duration, 4);
+  assert.equal(byteplusBody({ model: "m", prompt: "p", seconds: 9.73, aspect: "4:5" }).duration, 10);
+  assert.equal(byteplusBody({ model: "m", prompt: "p", seconds: 20, aspect: "4:5" }).ratio, "adaptive");
+  assert.equal(byteplusBody({ model: "m", prompt: "p", seconds: 20 }).duration, 15);
+  assert.equal(byteplusBody({ model: "m", prompt: "p", seconds: 5 }).content.length, 1);
+  assert.ok(Math.abs(estimateCost("byteplus", "video", "dreamina-seedance-2-0-260128", { seconds: 12 }) - 1.8144) < 1e-9);
+});
+
+test("Replicate video input: Grok 1.5 and Seedance 2.0 get whole seconds, 720p and the keyframe", () => {
+  const grok = replicateVideoInput({ model: "xai/grok-imagine-video-1.5", prompt: "p", imageUrl: "data:image/jpeg;base64,AA", seconds: 12, aspect: "16:9", audio: false });
+  assert.deepEqual(grok, { prompt: "p", duration: 12, resolution: "720p", aspect_ratio: "16:9", image: "data:image/jpeg;base64,AA" });
+  assert.equal(replicateVideoInput({ model: "xai/grok-imagine-video-1.5", prompt: "p", seconds: 2.14, aspect: "4:5" }).duration, 3);
+  assert.equal(replicateVideoInput({ model: "xai/grok-imagine-video-1.5", prompt: "p", seconds: 2.14, aspect: "4:5" }).aspect_ratio, "auto");
+  const sd = replicateVideoInput({ model: "bytedance/seedance-2.0", prompt: "x".repeat(5000), imageUrl: "u", seconds: 2.14, aspect: "16:9", audio: false });
+  assert.equal(sd.duration, 4);
+  assert.equal(sd.prompt.length, 4000);
+  assert.equal(sd.generate_audio, false);
+  assert.equal(sd.image, "u");
+  assert.equal(replicateVideoInput({ model: "minimax/video-01", prompt: "p", imageUrl: "u", seconds: 5, aspect: "16:9" }).first_frame_image, "u");
+  assert.ok(Math.abs(estimateCost("replicate", "video", "xai/grok-imagine-video-1.5", { seconds: 12 }) - 0.96) < 1e-9);
+});
+
 test("API keys never reach error messages", () => {
   assert.equal(redact("bad key sk-proj-abcdef1234567890"), "bad key sk-…");
   assert.equal(redact("token xai-ABCDEFGHIJ was rejected"), "token xai-… was rejected");
@@ -176,4 +211,31 @@ test("packInputs lists what each captioned reference picture shows", async () =>
   // Without captions the old one-line form stays.
   const plain = packInputs({ refs: [{ name: "auto", kind: "object", description: "", images: [png] }], max: 3 });
   assert.match(plain.note, /image 1 shows "auto"/);
+});
+
+test("an imported clip that already fits keeps the scene's fractional length", () => {
+  assert.equal(fittedSeconds(9.73, 9.75), 9.73, "a frame over: the soundtrack timing stays");
+  assert.equal(fittedSeconds(9.73, 9.708), 9.73, "a frame short");
+  assert.equal(fittedSeconds(12, 12.064), 12, "a model's extra frames");
+  assert.equal(fittedSeconds(9.73, 12.04), 12, "a clip of another length still sets the scene");
+  assert.equal(fittedSeconds(5, 0.4), 1, "never under a second");
+  assert.equal(fittedSeconds(5, 90), 60, "never over a minute");
+  assert.equal(fittedSeconds(undefined, 7.2), 7, "no length yet");
+});
+
+test("publications: readable names, a number per project, notes for each platform", () => {
+  assert.equal(slug("Hyvää joulua 2027"), "hyvaa-joulua-2027");
+  assert.equal(slug("Onnellista uutta vuotta 2027!"), "onnellista-uutta-vuotta-2027");
+  assert.equal(slug("  ??  "), "video");
+  assert.equal(nextNumber([]), 1);
+  assert.equal(nextNumber(["01-hyvaa-joulua-2027", "02-uusi-vuosi", "muistiinpanot.txt"]), 3);
+  assert.equal(folderName(1, "Hyvää joulua 2027"), "01-hyvaa-joulua-2027");
+  assert.equal(publishPath({ publish: { folder: "../../muualle" } }), null, "a folder outside the publications folder is refused");
+  assert.equal(publishPath({}), null);
+  const when = new Date("2026-12-24T08:00:00Z");
+  const small = notes({ title: "Hyvää joulua 2027", exportId: "e1", seconds: 74.4, bytes: 31e6, when });
+  assert.match(small, /Kesto 1:14, koko 31\.0 Mt/);
+  assert.match(small, /valitse HD/);
+  assert.match(notes({ title: "x", exportId: "e1", seconds: 59.6, bytes: 1e6, when }), /Kesto 1:00/, "no 0:60");
+  assert.match(notes({ title: "x", exportId: "e1", seconds: 600, bytes: 150e6, when }), /dokumenttina/, "over 100 MB goes to WhatsApp as a document");
 });

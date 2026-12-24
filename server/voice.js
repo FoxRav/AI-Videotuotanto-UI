@@ -150,6 +150,42 @@ export function lineTimes(scene) {
   });
 }
 
+/** Laughs marked on a line, seconds from the start of its recording: [{ from, to }]. */
+export function laughsOf(line) {
+  return (Array.isArray(line.laughs) ? line.laughs : [])
+    .map((l) => ({ from: Math.max(0, Number(l.from)), to: Number(l.to) }))
+    .filter((l) => Number.isFinite(l.from) && Number.isFinite(l.to) && l.to > l.from);
+}
+
+const MIN_PART = 0.3; // shorter scraps of speech between laughs are breaths, not words
+
+/**
+ * What each voiced line does on the clip's clock (scene time + scene.trim): the stretches where
+ * the speaker talks and where they laugh. A recorded laugh is acted with the body, not mouthed
+ * as words. → [{ speaker, own, talk: [[a, b]], laugh: [[a, b]] }]
+ */
+export function performance(scene) {
+  const trim = Math.max(0, Number(scene.trim) || 0);
+  return lineTimes(scene)
+    .filter((t) => t.line.voice?.file)
+    .map((t) => {
+      const start = t.at + trim;
+      const end = start + (t.line.voice.duration || t.seconds);
+      const laugh = laughsOf(t.line)
+        .map((l) => [start + l.from, Math.min(end, start + l.to)])
+        .filter(([a, b]) => b > a)
+        .sort((x, y) => x[0] - y[0]);
+      const talk = [];
+      let cursor = start;
+      for (const [a, b] of laugh) {
+        if (a - cursor >= MIN_PART) talk.push([cursor, a]);
+        cursor = Math.max(cursor, b);
+      }
+      if (end - cursor >= MIN_PART) talk.push([cursor, end]);
+      return { speaker: t.line.speaker, own: !t.line.voice.generated, file: t.line.voice.file, start, seconds: end - start, talk, laugh };
+    });
+}
+
 /** Recordings to mix, with their absolute start in the export. starts: scene id → seconds. */
 export function voiceCues(project, starts) {
   const cues = [];

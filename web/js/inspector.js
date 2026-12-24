@@ -22,7 +22,7 @@ import {
 } from "./state.js";
 
 const STATUS_WORD = { queued: "jonossa", running: "työssä", done: "valmis", error: "virhe" };
-const OP_WORD = { edit: "muokkaus", extend: "jatko", import: "tuotu" };
+const OP_WORD = { edit: "muokkaus", extend: "jatko", import: "tuotu", lipsync: "huulisynkka" };
 const OPS = {
   image: [
     ["generate", "Uusi kuva"],
@@ -452,6 +452,9 @@ function variants(kind, s) {
                 "Sovita kesto",
               )
             : null,
+          kind === "video" && x.status === "done" && x.op !== "lipsync" && hasOwnVoice(s)
+            ? h("button", { type: "button", class: "btn small ghost", title: "Klipin henkilön suu seuraa omaa äänitystäsi (ElevenLabs Lipsync)", onclick: () => lipsync(s.id, x.id) }, "Huulisynkka")
+            : null,
           x.status === "done" || x.status === "error"
             ? h("button", { type: "button", class: "btn small ghost danger-text", onclick: () => confirm("Poistetaanko tämä versio?") && remove(s.id, x.id) }, "Poista")
             : null,
@@ -459,6 +462,20 @@ function variants(kind, s) {
       );
     }),
   );
+}
+
+const hasOwnVoice = (s) => (s.dialogue ?? []).some((d) => d.voice?.file && !d.voice.generated);
+
+/** Asks the server for the price first (it refuses without confirmCost), then runs on a yes. */
+async function lipsync(sceneId, assetId) {
+  const pid = state.project.id;
+  try {
+    await api.lipsync(pid, sceneId, assetId, false);
+  } catch (err) {
+    if (!/vahvista kustannus/.test(err.message)) return start(() => Promise.reject(err));
+    if (!window.confirm(`${err.message.replace(/: vahvista kustannus ensin\.?$/, ".")} Jatketaanko?`)) return null;
+  }
+  return start(() => api.lipsync(pid, sceneId, assetId, true), "Huulisynkka käynnistyi");
 }
 
 async function choose(kind, sceneId, assetId) {

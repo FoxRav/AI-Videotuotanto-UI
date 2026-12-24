@@ -90,7 +90,8 @@ export const PROVIDERS = [
         refs: 14,
         edit: { models: ["grok-imagine-video"], maxSeconds: 8.7 },
         extend: { models: ["grok-imagine-video"], maxAdd: 10, maxInput: 15 },
-        pricePerSecond: { "grok-imagine-video-1.5-lite": 0.02, "grok-imagine-video": 0.05, "grok-imagine-video-1.5": 0.08 },
+        // 720p, which the app always asks for (1.5: $0.08/s at 480p, $0.14/s at 720p).
+        pricePerSecond: { "grok-imagine-video-1.5-lite": 0.02, "grok-imagine-video": 0.05, "grok-imagine-video-1.5": 0.14 },
       },
     },
   },
@@ -130,6 +131,24 @@ export const PROVIDERS = [
         textToVideo: true,
         maxSeconds: 10,
         edit: { models: ["aleph2", "gemini_omni_flash_1.2", "kling_4"], maxSeconds: 30, note: "aleph2 muokkaa kehotteella; gemini_omni_flash_1.2 ottaa myös viitekuvat." },
+      },
+    },
+  },
+  {
+    id: "byteplus",
+    name: "BytePlus ModelArk (Seedance)",
+    envKey: "ARK_API_KEY",
+    keyUrl: "https://ai.byteplus.com/ark/region:ap-southeast-1/apiKey",
+    note: "Seedance 2.0 suoraan ByteDancelta: kuva → video (kuva on ensimmäinen ruutu) tai teksti → video, 4–15 s, 720p. Mallit pitää ottaa käyttöön konsolin Model activation -sivulla, ja se vaatii vähintään 30 USD saldon. Kuvaa, jossa on oikean ihmisen kasvot, ei hyväksytä sellaisenaan: se vaatii henkilövarmennetun muotokuva-assetin.",
+    verified: "2026-12-23 (docs.byteplus.com: create/get video generation task, model-pricing)",
+    kinds: {
+      video: {
+        models: ["dreamina-seedance-2-0-260128", "dreamina-seedance-2-0-fast-260128", "dreamina-seedance-2-0-mini-260615"],
+        imageToVideo: true,
+        textToVideo: true,
+        maxSeconds: 15,
+        // 720p 16:9 without input video: 21 600 tokens/s × $7.00 / $5.60 / $3.50 per million tokens.
+        pricePerSecond: { "dreamina-seedance-2-0-260128": 0.1512, "dreamina-seedance-2-0-fast-260128": 0.121, "dreamina-seedance-2-0-mini-260615": 0.0756 },
       },
     },
   },
@@ -181,10 +200,18 @@ export const PROVIDERS = [
     name: "Replicate",
     envKey: "REPLICATE_API_TOKEN",
     keyUrl: "https://replicate.com/account/api-tokens",
-    note: "Avoimet mallit owner/name-tunnuksella. Ei tarkistettu tällä viikolla.",
+    note: "Mallit owner/name-tunnuksella. Video: sama Grok Imagine Video 1.5 kuin xAI:llä ($0.08/s, 1–15 s) ja Seedance 2.0 ilman BytePlusin 30 USD:n kynnystä. Krediitti ostetaan etukäteen (Cloudflaren omistama, maksut Stripen kautta).",
+    verified: "2026-12-23 (mallisivujen syöte- ja hintatiedot: xai/grok-imagine-video-1.5, bytedance/seedance-2.0)",
     kinds: {
       image: { models: ["black-forest-labs/flux-schnell", "black-forest-labs/flux-1.1-pro"] },
-      video: { models: ["minimax/video-01", "wan-video/wan-2.2-t2v-fast"], imageToVideo: true, textToVideo: true },
+      video: {
+        models: ["xai/grok-imagine-video-1.5", "bytedance/seedance-2.0", "bytedance/seedance-2.0-fast", "minimax/video-01", "wan-video/wan-2.2-t2v-fast"],
+        imageToVideo: true,
+        textToVideo: true,
+        maxSeconds: 15,
+        // Model pages 2026-12-23: Grok one flat price; Seedance 720p without input video.
+        pricePerSecond: { "xai/grok-imagine-video-1.5": 0.08, "bytedance/seedance-2.0": 0.18 },
+      },
     },
   },
   {

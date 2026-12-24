@@ -42,10 +42,10 @@ async function elevenMusic({ model, plan }) {
   return { buffer, ext: "mp3" };
 }
 
-async function elevenEffect({ model, text, seconds }) {
+async function elevenEffect({ model, text, seconds, loop = false }) {
   const buffer = await requestBuffer("ElevenLabs", `${ELEVEN}/sound-generation?output_format=mp3_44100_128`, {
     headers: { "xi-api-key": key("elevenlabs"), Accept: "audio/mpeg" },
-    json: { text, duration_seconds: Math.min(30, Math.max(0.5, Number(seconds) || 2)), model_id: model || "eleven_text_to_sound_v2", prompt_influence: 0.5 },
+    json: { text, duration_seconds: Math.min(30, Math.max(0.5, Number(seconds) || 2)), model_id: model || "eleven_text_to_sound_v2", prompt_influence: 0.5, ...(loop ? { loop: true } : {}) },
     timeout: 5 * 60_000,
   });
   return { buffer, ext: "mp3" };

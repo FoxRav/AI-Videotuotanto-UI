@@ -1,6 +1,7 @@
 // From story + pre-selections to a script, and from a script scene to image/video prompts.
 import { has, option, sceneCount } from "./presets.js";
 import { REF_KINDS, refsIn } from "./library.js";
+import { performance } from "./voice.js";
 
 const T = { type: "string" };
 
@@ -187,10 +188,49 @@ export function videoPrompt(project, scene, { fromImage }) {
     const lang = option("language", p.language)?.prompt ?? "Finnish";
     lines.push(`Spoken lines, in ${lang}, lip-synced: ${scene.dialogue.map((d) => `${d.speaker}: "${d.line}"`).join(" ")}`);
   }
+  // Recorded voices are laid in at export: the clip acts them out on their clock.
+  if (!has(p, "sound", "nativeAudio")) {
+    const timing = timingLine(scene);
+    if (timing) lines.push(timing);
+  }
   // The score is laid in at export: the clip's own sound must not bring music of its own.
   if (has(p, "sound", "nativeAudio") && project.soundtrack?.enabled) lines.push("Audio: speech and natural sound effects only, no background music.");
   if (has(p, "rules", "notext")) lines.push("No on-screen text.");
   return lines.filter(Boolean).join("\n");
+}
+
+const span = ([a, b]) => `${a.toFixed(1)}–${b.toFixed(1)}`;
+
+/** When each voice in the scene talks or laughs, for the video model to act out (clip seconds). */
+export function timingLine(scene) {
+  const parts = [];
+  const people = new Set();
+  for (const x of performance(scene)) {
+    if (x.own) {
+      people.add(x.speaker);
+      if (x.talk.length) parts.push(`${x.speaker} talks ${x.talk.map(span).join(" and ")}`);
+      if (x.laugh.length) parts.push(`${x.speaker} laughs heartily ${x.laugh.map(span).join(" and ")} (head tips back, shoulders and belly shake, eyes crinkle, mouth wide open in laughter)`);
+    } else {
+      parts.push(`${x.speaker} glows and pulses while it speaks ${x.talk.map(span).join(" and ")}`);
+    }
+  }
+  if (!parts.length) return "";
+  const rest = people.size ? ` Outside those moments ${[...people].join(" and ")} keeps the mouth closed in a warm smile.` : "";
+  return `Timing (seconds from the start of the clip): ${parts.join("; ")}.${rest}`;
+}
+
+/** Clips this close to the scene's length (a frame or two, or a model's extra few frames) fit it as they are. */
+const FIT_TOLERANCE = 0.1;
+
+/**
+ * The scene length after an imported clip of `duration` seconds. A clip that already fits keeps
+ * the scene's own length, fractions included: the soundtrack is timed to it, and rounding a
+ * 9.73 s scene to 10 would shift every later scene against the sound.
+ */
+export function fittedSeconds(current, duration) {
+  const now = Number(current);
+  if (Number.isFinite(now) && Math.abs(duration - now) <= FIT_TOLERANCE) return now;
+  return Math.max(1, Math.min(60, Math.round(duration)));
 }
 
 export function narrationText(scene) {

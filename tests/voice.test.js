@@ -209,6 +209,17 @@ test("voice space: reverb stays well under the voice, copies are cached and remo
     const under = mean(dry) - mean(wet);
     assert.ok(under > 8 && under < 20, `reverb ${under.toFixed(1)} dB under the voice`);
 
+    // Handheld camera in a log room: a short room tail that stays clearly under the voice,
+    // compared in the speech band (0.5–2 kHz) where the ear judges echo.
+    const camIr = writeRoomIR(path.join(dir, "ir-cam.wav"), "camroom");
+    const camDry = path.join(dir, "cam-dry.wav");
+    const camWet = path.join(dir, "cam-wet.wav");
+    await applyVoicePreset(src, camDry, "camera", { irFile: camIr, normalise: false, stems: { wet: false } });
+    await applyVoicePreset(src, camWet, "camera", { irFile: camIr, normalise: false, stems: { dry: false } });
+    const speech = (f) => Number(String(spawnSync(FFMPEG, ["-hide_banner", "-nostats", "-i", f, "-af", "highpass=f=500,highpass=f=500,lowpass=f=2000,lowpass=f=2000,volumedetect", "-f", "null", "-"], { windowsHide: true }).stderr).match(/mean_volume: (-?[\d.]+)/)[1]);
+    const tail = speech(camDry) - speech(camWet);
+    assert.ok(tail > 6, `room tail ${tail.toFixed(1)} dB under the voice`);
+
     const a = await spaced(src, "space", dir);
     assert.match(path.basename(a), /^v-sp-space-[0-9a-f]{8}\.wav$/);
     const probe = spawnSync("ffprobe", ["-v", "error", "-show_entries", "stream=channels:format=duration", "-of", "csv=p=0", a], { windowsHide: true, encoding: "utf8" });
@@ -245,6 +256,25 @@ test("studio treatment brings a dull headset take near the studio balance, not p
     assert.equal(await polished(take, ""), take, "off leaves the take as it is");
     await removeSpaced(take);
     assert.ok(!fs.existsSync(out), "removed with the recording");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a chorus layer is fitted on its words, not on the raw take's silences", { skip: !hasFfmpeg && "ffmpeg puuttuu", timeout: 60_000 }, async () => {
+  const { colour } = await import("../server/aivoices.js");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vt-fit-"));
+  try {
+    // 0.6 s of silence, 2 s of "speech", 0.6 s of silence: a raw take as the engines return it.
+    const raw = path.join(dir, "raw.wav");
+    spawnSync(FFMPEG, ["-y", "-f", "lavfi", "-i", "aevalsrc='if(between(t,0.6,2.6),0.3*sin(2*PI*220*t),0)':s=48000:d=3.2", "-c:a", "pcm_s16le", raw], { windowsHide: true });
+    const lead = 2.3;
+    const d = await colour(raw, path.join(dir, "layer.wav"), { fx: "none", fitSeconds: lead });
+    // Measured on the 3.2 s file it came out ~1.5 s and started almost a second after the lead.
+    assert.ok(Math.abs(d - lead) < 0.08, `layer ${d} s vs lead ${lead} s`);
+    // A person says the greeting ~1.5 times slower than the engine: the layer follows that pace.
+    const slow = await colour(raw, path.join(dir, "slow.wav"), { fx: "none", fitSeconds: 3.0 });
+    assert.ok(Math.abs(slow - 3.0) < 0.1, `slowed layer ${slow} s vs lead 3.0 s`);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

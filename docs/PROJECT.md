@@ -1,6 +1,6 @@
 # Project context — Videotuotanto
 
-Status: current. Owner: Product Owner (see [runtime mapping](RUNTIME.md)). Last verified: 2026-12-23, first baseline (no Git revision yet).
+Status: current. Owner: Product Owner (see [runtime mapping](RUNTIME.md)). Last verified: 2026-12-24 (on top of commit dc7754c).
 Adopted bootstrap: 2.6.1 from <https://github.com/FoxRav/project-bootstrap>, revision
 `b1ca82fa02398dffa61bd4eb067fbed884e95f29`, copied without `.git`. Local deviations: the
 template's `scripts/bootstrap.py` and its `tests/` were removed (they validate the template
@@ -88,6 +88,34 @@ at a spot where the repeat is least audible (spectral match on the beat grid, 40
 the Christmas film's music has two bars (59.44–63.73 s) repeated so its final chord lands on the
 fade to black.
 
+Clips that already fit (2026-12-24): an uploaded or imported clip within 0.1 s of its scene's
+length (`fittedSeconds` in `server/pipeline.js`) keeps the scene's own length, fractions
+included. Rounding a 9.73 s scene to 10 s shifted every later scene against the soundtrack.
+
+Borrowed effect takes (2026-12-24): a soundtrack effect may play another effect's finished take
+(`source`: that effect's id) at its own moment and level, optionally faster or slower (`rate`
+0.67–1.5, pitch moving with it). It is never generated and costs nothing (`borrowsTake` in
+`server/soundtrack.js`). This repaired three poor firework bangs without paying for new takes.
+The mix ends in a limiter at 0.95; AAC can still overshoot by about 1 dB, so check the true peak
+(`ebur128=peak=true`) after raising a loud effect and keep it under 0 dBTP.
+
+Publications (2026-12-24): each video is its own project; a finished export is published
+(`POST /api/projects/:id/exports/:eid/publish`, the **Julkaise** button) by copying it into
+`local-data/julkaisut/NN-slug/slug.mp4` with `tiedot.txt`. The first published project gets 01,
+the next 02; the number is kept in `project.publish` and survives a rename (the older file is
+removed). One file serves WhatsApp and Facebook: MP4, H.264 High + AAC, 1280×720 16:9. WhatsApp
+sends a video of up to 100 MB at 720p (HD from the phone only; bigger files go as documents);
+Facebook takes the file as it is. Sharing is done by the user: the app uploads nothing.
+
+Firework words (2026-12-24): `scripts/firework-words.js` renders a silent clip over a still
+background in which one firework burst per word throws its sparks into that word's letters,
+which then stay in the sky twinkling, crackling and dripping sparks. The letter shapes come from
+a font's outline as a stencil (ffmpeg drawtext mask), but nothing on screen is drawn as text.
+Node and ffmpeg only, seeded (the same render every time), about 45 s for 8.5 s at 24 fps. The
+Christmas film's K9 was made this way: eight bursts on the music's beats, the soundtrack's bangs
+placed at the same moments. Run `node scripts/firework-words.js <spec.json>` (the spec format is
+at the top of the file; `--frame <s> <out.png>` renders one frame for checking).
+
 Own recordings (2026-12-23): the user's takes were recorded at phone/headset quality — every
 original stops at 7.3–8.5 kHz (16 kHz sampling) — which is what sounded amateur next to the music.
 `script.voicePolish = "studio"` gives them a studio treatment in the export (`polished` in
@@ -97,6 +125,42 @@ a target a little under the ElevenLabs studio voices (2–5 kHz −16, 5–9 kHz
 relative): one fixed amount suited the dullest take and made the brighter ones hiss. Re-recording
 with a proper microphone (phone voice-memo app, USB mic; not a Bluetooth headset) beats any
 treatment.
+
+Lip sync (2026-12-23): a scene clip is made first (Grok Imagine 1.5 at 720p, $0.14/s, whole
+seconds, model sound off), then `POST /scenes/:sid/lipsync {assetId, confirmCost}` (`server/lipsync.js`)
+sends ElevenLabs Lipsync (`eleven_lipsync_v1`, about $3.30/min) only the stretch with the user's own
+recordings (plus 0.4 s of air; the whole clip when speech fills 60 % of it), driven by those
+recordings on the window's clock (studio-treated when `voicePolish` is on). The model cannot be
+told who speaks, so only the strongest patch of change (the speaker's mouth and jaw, found by
+differencing the sent and returned window) is laid back over the original clip, feathered in
+space and faded at the window edges; other faces stay as filmed. The job is deleted from the
+service after download (the clip shows the user's face). The result is a new clip variant and is
+selected at once. The API key needs the Lipsync (write) permission. When the speaker's face is
+small in a busy frame, the service may leave the mouth unchanged; `focus: {x, y, w, h}`
+(fractions of the frame, API only) then sends only that head, enlarged, and lays the result back
+in place.
+
+Chorus layers (2026-12-24): when the AI friends say a line together with the user, each
+generated layer is fitted to the lead's length measured on its words alone (the raw take's own
+silences cut first), slowed down to 0.6× at most. Fitting on the file length left the chorus a
+second behind the lead. Every character whose mouth moves must also be heard.
+
+Laughs (2026-12-23): a recorded laugh mouthed as words looked wrong. A line may mark its laughs
+(`dialogue[k].laughs: [{from, to}]`, seconds of the recording, "Nauru (s)" in the plan). The lip
+sync window covers only the talking, a laugh inside it is a hole where the filmed face shows
+(0.2 s ramps), and with the model's own sound off the clip prompt gets a timing line (who talks
+and who laughs when, on the clip's clock; mouth closed in a smile otherwise) so the video model
+acts the laugh with the body. Windows run to a clip edge only when within 0.6 s of it.
+
+Filmed, not narrated (2026-12-23): the voice space `camera` ("Käsikamera tuvassa") makes the
+user's voice sound picked up by a handheld camera's mic in the room: narrower band, a 2 kHz lift,
+quick levelling and a short, warm room: a furnished 10 × 10 m log room computed with Sabine from published wood absorption (RT60 0.8 s at 125 Hz → 0.5 s at 4 kHz), reverb above 3.8 kHz cut; wet −13 dB). A brighter −8 dB first version was heard as echoing. Do not add separate short delayed copies of the voice (image-source "first reflections", 3–40 ms): they comb-filter it and the voice turns metallic; tried and rejected at once. Every extra stage on the user's voice must earn its place by ear. A fully computed camera chain (log-room response, raw take, camera AGC) was also tried and heard as sharp at word onsets; `camera` (version 3) is the final choice. What still sounded like commentary over the film was the mix, not the voice: in scenes with
+space `camera` the voices and the background loops that start there are now mixed as one camera
+recording (render.js: shared camera mic EQ and a gentle automatic gain, the room loop at −25 LUFS
+instead of −30), so the room gives way a little under the words and comes back in the pauses.
+The music ducks under the voices only, not under the room. Soundtrack effects can be background
+loops (`bed: true`, `untilSceneId`): generated as seamless ElevenLabs loops (≤ 30 s), repeated over
+their span, at −30 LUFS with 1.2 s / 2.5 s fades, so Tonttula's elves fade into the bit-space hum.
 
 Non-goals for now: multi-user use or login, cloud hosting, frame-accurate NLE editing
 (transitions, multiple tracks, keyframes), music generation, automatic upload to platforms.
@@ -120,6 +184,9 @@ with Node's `fetch`. ffmpeg does test clips, stills-with-zoom and export.
 - [server/jobs.js](../server/jobs.js): background jobs (default 3 in parallel); state lives in `project.json`, the UI polls.
 - [server/render.js](../server/render.js): timeline → normalised segments → concat → optional subtitle burn.
 - [server/store.js](../server/store.js): `local-data/projects/<id>/{project.json,media/,exports/}`, per-project serialised atomic writes.
+- [server/lipsync.js](../server/lipsync.js): lip sync of a scene clip to the user's own recordings (speech window, drive audio, ElevenLabs Lipsync, the speaker's patch laid back, focus crop).
+- [server/publish.js](../server/publish.js): publishing an export to `local-data/julkaisut/NN-slug/` (`PUBLISH_DIR`): a number per project kept in `project.publish`, a readable file name, `tiedot.txt` with platform notes; opens the folder in the file manager. Nothing is uploaded.
+- [scripts/firework-words.js](../scripts/firework-words.js): stand-alone renderer of firework bursts that form words (a silent clip to import into a scene).
 - [server/library.js](../server/library.js): reference library `local-data/library/{library.json,media/}` shared by all projects; name matching (`mentions`, `sceneRefs`: mentioned unless `scene.refOff`, plus pinned `scene.refIds`); uploads normalised (videos → H.264 MP4 + poster).
 - [server/providers/refs.js](../server/providers/refs.js): packs source + reference pictures into each provider's input limit and writes the sentence that names each picture.
 - [web/](../web/): `index.html`, `styles.css`, `js/` (state, brief, refs, engines, storyboard, inspector, timeline).
@@ -149,8 +216,10 @@ called with a real key from this machine.
 | OpenAI | text, image, speech | models page read (IDs inferred); the key in the environment returns **401** |
 | Google | text, image, video | docs (Interactions API for image/video); not run |
 | Runway, Luma, BFL | video / image | docs; not run |
+| BytePlus ModelArk | video (Seedance 2.0, fast, mini) | docs read in full (create/get task, pricing, limits); not run. Activation needs a ≥ USD 30 balance. Real human faces in an input image are refused (`InputImageSensitiveContentDetected`) unless the person is verified as a portrait asset (`asset://…`, documented as `reference_image`, not `first_frame`) |
 | DeepSeek | text | key works, `/models` lists deepseek-v4-pro, deepseek-flash; no generation run |
-| Stability, fal, Replicate, ElevenLabs, OpenRouter, Mistral, Groq | various | written from known API shapes, **not checked this week**, not run |
+| Replicate | video: `xai/grok-imagine-video-1.5` ($0.08/s flat), `bytedance/seedance-2.0` ($0.18/s at 720p) | input schemas read from the model pages 2026-12-23; keyframes over 700 kB go through `/v1/files`; not run. Prepaid credit, valid one year, not refundable |
+| Stability, fal, ElevenLabs, OpenRouter, Mistral, Groq | various | written from known API shapes, **not checked this week**, not run |
 
 References and edits (docs read 2026-12-23). **Live 2026-12-23:** xAI `grok-imagine-image-2.0`
 via `/images/edits` with one reference photo produced 8/8 keyframes (≈ $0.32), no errors.

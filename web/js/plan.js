@@ -91,6 +91,7 @@ function promptBlock(i, s, kind, info) {
 const SPACES = [
   ["", "Ei tilaa (suoraan mikrofoniin)"],
   ["cabin", "Tupa"],
+  ["camera", "Käsikamera tuvassa (kuvattu, ei selostus)"],
   ["space", "Bittiavaruus, hienovarainen"],
   ["spacewide", "Bittiavaruus, vahvempi"],
 ];
@@ -133,6 +134,15 @@ function dialogueEditor(i, s) {
 }
 
 /** Own recording for one line: upload (cleaned on the server), listen, replace or remove. */
+/** "4.2–6.6, 8-9" → [{ from: 4.2, to: 6.6 }, { from: 8, to: 9 }] */
+export function parseLaughs(text) {
+  return String(text)
+    .split(/[,;]/)
+    .map((part) => part.trim().replace(/,/g, ".").split(/\s*[–—-]\s*/).map(Number))
+    .filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b > a && a >= 0)
+    .map(([a, b]) => ({ from: Math.round(a * 100) / 100, to: Math.round(b * 100) / 100 }));
+}
+
 function voiceControls(s, k, d) {
   const pid = state.project.id;
   const id = `voice-${s.id}-${k}`;
@@ -174,6 +184,18 @@ function voiceControls(s, k, d) {
     { class: "plan-voice" },
     h("audio", { controls: true, preload: "none", src: fileUrl(pid, d.voice.file), "aria-label": `Repliikin ${k + 1} oma ääni` }),
     h("span", { class: "muted mono" }, `${(d.voice.duration ?? 0).toFixed(1)} s`),
+    h(
+      "label",
+      { class: "plan-laughs", title: "Naurun kohdat äänityksessä (sekuntia äänityksen alusta). Huulisynkka ei tee naurusta puhetta, ja video näyttää naurun kehossa." },
+      h("span", {}, "Nauru (s)"),
+      h("input", {
+        "aria-label": `Repliikin ${k + 1} naurun kohdat äänityksessä, esim. 4.2–6.6`,
+        "data-focus": `pl-${s.id}-${k}`,
+        placeholder: "esim. 4.2–6.6",
+        value: (d.laughs ?? []).map((l) => `${l.from}–${l.to}`).join(", "),
+        onchange: (e) => editScript((x) => (x.scenes.find((y) => y.id === s.id).dialogue[k].laughs = parseLaughs(e.target.value)), []),
+      }),
+    ),
     pickFile,
     h("label", { for: id, class: "btn small ghost" }, "Vaihda"),
     h("button", { type: "button", class: "btn small ghost", "aria-label": `Poista repliikin ${k + 1} oma ääni`, onclick: () => start(() => api.removeVoice(pid, s.id, k), "Oma ääni poistettu") }, "Poista ääni"),

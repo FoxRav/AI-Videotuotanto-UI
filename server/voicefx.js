@@ -6,6 +6,9 @@
 // - space: the bit-space, a wide, long, soft reverb with a long pre-delay (keeps the words clear)
 //   and a faint octave-up "shimmer" inside the reverb only.
 // - spacewide: as space, plus a faint doubled voice a few cents off, slightly larger than life.
+// - camera: heard through a handheld camera's microphone in a furnished log room (Tonttula):
+//   a narrower band with the camera mic's mid lift, the camera's levelling, and a short, warm,
+//   dark room tail (more than voice-over has, far from a hall). Filmed, not narrated.
 //
 // The reverb is a convolution (ffmpeg afir) with an impulse response made here: dense noise
 // that blooms in smoothly and decays, darker over time, different on left and right. No
@@ -19,6 +22,10 @@ import { ffmpeg, loudness } from "./media.js";
 export const ROOMS = {
   cabin: { rt60: 0.35, attackMs: 4, tone: 5000 },
   space: { rt60: 2.4, attackMs: 40, tone: 3800 },
+  // A furnished 10 × 10 m log room (260 m³, rugs, sofas, people): Sabine from published wood
+  // absorption gives RT60 0.8 s at 125 Hz, 0.65 s at 1 kHz, 0.5 s at 4 kHz. Wood soaks up the top,
+  // so the tail is warm and dark, never bright.
+  camroom: { rt60: 0.55, attackMs: 3, tone: 2200 },
 };
 
 /**
@@ -30,6 +37,20 @@ export const VOICE_PRESETS = {
   near: { name: "Ennallaan" },
   cabin: { name: "Tupa", room: "cabin", wetDb: -16, predelayMs: 5, sendHighpass: 150, airDb: -1.5 },
   space: { name: "Bittiavaruus, hienovarainen", room: "space", wetDb: -17, predelayMs: 70, sendHighpass: 250, shimmerDb: -10 },
+  camera: {
+    name: "Käsikamera tuvassa",
+    room: "camroom",
+    // Late room: a little under what Sabine gives for a furnished room (a brighter, −8 dB
+    // version was heard as echoing). The reverb's top is cut: wood and soft furnishings swallow it.
+    // No separate delayed copies of the voice: short ones (3–40 ms) comb-filter it and it turns
+    // metallic. That was tried and heard at once.
+    wetDb: -13,
+    predelayMs: 4,
+    sendHighpass: 100,
+    sendLowpass: 3800,
+    // Camera mic: less chest (distance), a lift around 2 kHz, no top above ~11 kHz, quick levelling.
+    dry: "highpass=f=130,lowshelf=f=250:g=-3,equalizer=f=2000:t=q:w=1.2:g=2.5,lowpass=f=11000,acompressor=threshold=0.12:ratio=3:attack=3:release=200:makeup=1.2",
+  },
   spacewide: { name: "Bittiavaruus, vahvempi", room: "space", wetDb: -14, predelayMs: 70, sendHighpass: 250, shimmerDb: -8, double: { cents: 9, db: -16 } },
 };
 
@@ -68,6 +89,11 @@ export function writeRoomIR(file, room = "cabin") {
     const e = Math.sqrt(ch.reduce((sum, v) => sum + v * v, 0)) || 1;
     for (let n = 0; n < length; n++) ch[n] /= e;
   });
+  return writeStereoWav(file, chans);
+}
+
+function writeStereoWav(file, chans) {
+  const length = chans[0].length;
   const data = Buffer.alloc(length * 8);
   for (let n = 0; n < length; n++) {
     data.writeFloatLE(chans[0][n], n * 8);
@@ -114,14 +140,15 @@ export async function applyVoicePreset(input, output, presetId, { irFile, stems 
 
   // The voice itself: only a gentle low cut and, in the room, a slightly softer top.
   const air = p.airDb ? `,treble=g=${p.airDb}:f=7000:w=0.7` : "";
-  parts.push(`[d]highpass=f=70${air},volume=${on("dry") ? 1 : 0}[dry]`);
+  parts.push(`[d]highpass=f=70${air}${p.dry ? `,${p.dry}` : ""},volume=${on("dry") ? 1 : 0}[dry]`);
   mix.push("[dry]");
 
   if (roomed) {
     // Reverb send: no bass into the room, pre-delay; shimmer (octave up) goes into the same
     // reverb only, never on the voice itself, so its artefacts disappear into the tail.
     let send = "[r1]";
-    parts.push(`[r]${mono},highpass=f=${p.sendHighpass ?? 150},lowpass=f=7000[r1]`);
+    const sendFilters = [p.sendHighpass === 0 ? null : `highpass=f=${p.sendHighpass ?? 150}`, p.sendLowpass === 0 ? null : `lowpass=f=${p.sendLowpass ?? 7000}`].filter(Boolean);
+    parts.push(`[r]${[mono, ...sendFilters].join(",")}[r1]`);
     if (p.shimmerDb !== undefined) {
       parts.push(`[sh]${mono},highpass=f=300,rubberband=pitch=2:formant=shifted:pitchq=quality,lowpass=f=9000,volume=${gain(p.shimmerDb)}[sh1]`);
       parts.push(`[r1][sh1]amix=inputs=2:normalize=0:dropout_transition=0[r2]`);

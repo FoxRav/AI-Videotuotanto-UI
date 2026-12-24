@@ -8,7 +8,7 @@ import { FFPROBE } from "./env.js";
 import { has } from "./presets.js";
 import { srt } from "./pipeline.js";
 import * as store from "./store.js";
-import { soundtrackOf } from "./soundtrack.js";
+import { borrowsTake, effectRate, soundtrackOf } from "./soundtrack.js";
 import { sceneHasVoice, voiceCues } from "./voice.js";
 import { applyTitleCard, titleCardOf } from "./titlecard.js";
 import { polished, spaced } from "./voicefx.js";
@@ -126,15 +126,35 @@ async function segment(projectId, item, out, { aspect, nativeAudio, minSeconds }
  */
 // Sound effects sit at this loudness (dialogue is at −16 LUFS).
 const EFFECT_LUFS = -21;
+// Background loops (a room full of elves, the hum of the bit-space) sit well under the voices.
+const BED_LUFS = -30;
+const BED_FADE_IN = 1.2;
+const BED_FADE_OUT = 2.5;
+// Scenes filmed with a handheld camera (scene.space "camera"): the voices and the background
+// loops that start there are one recording, not a voice laid over a backdrop. They share the
+// camera's mic and its automatic gain, so the room gives way a little under the words and comes
+// back in the pauses; and the room is clearly there, about 9 dB under the speech, not 14.
+const CAMERA_BED_LUFS = -25;
+const CAMERA_MIC = "highpass=f=130,equalizer=f=2000:t=q:w=1.2:g=2.5,lowpass=f=11000";
+// Gentle: the speech keeps its level (measured on K1), the room rises about 2 dB in the pauses.
+const CAMERA_AGC = "acompressor=threshold=0.125:ratio=2:attack=15:release=500:knee=4:makeup=1.25";
 
 async function mixAudio(project, work, starts, total) {
   const st = soundtrackOf(project);
   const media = project.soundtrackMedia ?? {};
   const music = st.enabled ? pick(media.music, media.selectedMusic) : null;
+  // Spans of background loops come from the real scene starts (as the effects' times do).
+  const order = [...starts.values()].sort((x, y) => x - y);
+  const endOf = (id) => order.find((t) => t > starts.get(id) + 1e-6) ?? total;
+  const spanOf = (e) => {
+    const from = starts.get(e.sceneId) + Math.max(0, Number(e.at) || 0);
+    const to = Math.max(endOf(e.sceneId), starts.has(e.untilSceneId) ? endOf(e.untilSceneId) : 0);
+    return Math.max(0.5, to - from);
+  };
   const effects = st.enabled
     ? st.effects
         .filter((e) => starts.has(e.sceneId))
-        .map((e) => ({ e, take: pick(media.effects?.[e.id]) }))
+        .map((e) => ({ e, take: pick(media.effects?.[borrowsTake(e) ? e.source : e.id]) }))
         .filter((x) => x.take)
     : [];
   const voices = voiceCues(project, starts);
@@ -146,24 +166,34 @@ async function mixAudio(project, work, starts, total) {
   let idx = 1;
   // Own voice recordings join the film's sound first, so the music ducks under them too.
   let bus = "[0:a]";
+  let key = null; // the voices alone: what the music gives way to
+  const spaceOf = new Map((project.script?.scenes ?? []).map((sc) => [sc.id, sc.space]));
+  const filmed = (sceneId) => spaceOf.get(sceneId) === "camera";
+  const camera = []; // voices and loops of the filmed scenes, mixed as one camera recording
   if (voices.length) {
     const vo = [];
+    const keys = [];
     // Every voice of a scene goes into that scene's space (scene.space: cabin, space, …), so
     // the recorded and the generated voices sound like they are in the same place.
-    const spaceOf = new Map((project.script?.scenes ?? []).map((sc) => [sc.id, sc.space]));
     const irDir = store.projectFile(pid, "media");
     for (const [k, cue] of voices.entries()) {
       // The user's own recordings get the studio treatment first when chosen (script.voicePolish).
       let file = store.projectFile(pid, cue.file);
+      const space = spaceOf.get(cue.sceneId);
       if (cue.own && project.script?.voicePolish) file = await polished(file, project.script.voicePolish);
-      args.push("-i", await spaced(file, spaceOf.get(cue.sceneId), irDir));
+      args.push("-i", await spaced(file, space, irDir));
       const ms = Math.round(cue.time * 1000);
-      filters.push(`[${idx}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${cue.gain ?? 1},adelay=${ms}:all=1[vo${k}]`);
-      vo.push(`[vo${k}]`);
+      filters.push(`[${idx}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${cue.gain ?? 1},adelay=${ms}:all=1,asplit=2[vo${k}][vk${k}]`);
+      (filmed(cue.sceneId) ? camera : vo).push(`[vo${k}]`);
+      keys.push(`[vk${k}]`);
       idx++;
     }
-    filters.push(`[0:a]${vo.join("")}amix=inputs=${vo.length + 1}:duration=first:normalize=0[bus]`);
-    bus = "[bus]";
+    filters.push(`${keys.join("")}amix=inputs=${keys.length}:normalize=0[key]`);
+    key = "[key]";
+    if (vo.length) {
+      filters.push(`[0:a]${vo.join("")}amix=inputs=${vo.length + 1}:duration=first:normalize=0[bus]`);
+      bus = "[bus]";
+    }
   }
   if (music) {
     args.push("-i", store.projectFile(pid, music.file));
@@ -175,14 +205,20 @@ async function mixAudio(project, work, starts, total) {
     if (st.duck) {
       // "light": the music stays in the lead and gives way a few dB; true: clearly under speech.
       const duck = st.duck === "light" ? "threshold=0.06:ratio=2.5:attack=40:release=700" : "threshold=0.02:ratio=6:attack=20:release=400";
-      filters.push(`${bus}asplit=2[film][side]`, `[mus][side]sidechaincompress=${duck}[duck]`);
-      mix.push("[film]", "[duck]");
+      if (key) {
+        filters.push(`[mus]${key}sidechaincompress=${duck}[duck]`);
+        mix.push(bus, "[duck]");
+      } else {
+        filters.push(`${bus}asplit=2[film][side]`, `[mus][side]sidechaincompress=${duck}[duck]`);
+        mix.push("[film]", "[duck]");
+      }
     } else {
       mix.push(bus, "[mus]");
     }
   } else {
     mix.push(bus);
   }
+  if (key && !(music && st.duck)) filters.push(`${key}anullsink`);
   for (const [k, { e, take }] of effects.entries()) {
     const ms = Math.round((starts.get(e.sceneId) + Math.max(0, Number(e.at) || 0)) * 1000);
     const file = store.projectFile(pid, take.file);
@@ -190,10 +226,24 @@ async function mixAudio(project, work, starts, total) {
     // Generated effects come out at very different levels (a firework 6 dB above a chime):
     // each is brought to EFFECT_LUFS, a few dB under the dialogue, then `volume` adjusts it.
     const lufs = await loudness(file);
-    const level = (lufs === null ? 0.5 : Math.pow(10, (EFFECT_LUFS - lufs) / 20)) * (Number(e.volume) || 1);
-    filters.push(`[${idx}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${level.toFixed(4)},adelay=${ms}:all=1[fx${k}]`);
-    mix.push(`[fx${k}]`);
+    const span = e.bed ? spanOf(e) : null;
+    const room = Boolean(span) && filmed(e.sceneId);
+    const target = room ? CAMERA_BED_LUFS : span ? BED_LUFS : EFFECT_LUFS;
+    const level = (lufs === null ? 0.5 : Math.pow(10, (target - lufs) / 20)) * (Number(e.volume) || 1);
+    // A background repeats seamlessly over its span and fades in and out at its ends.
+    const loop = span
+      ? `aloop=loop=-1:size=2147483647,atrim=duration=${span.toFixed(3)},afade=t=in:d=${BED_FADE_IN},afade=t=out:st=${Math.max(0, span - BED_FADE_OUT).toFixed(3)}:d=${BED_FADE_OUT},`
+      : "";
+    const rate = effectRate(e);
+    const speed = rate === 1 ? "" : `asetrate=${Math.round(48000 * rate)},aresample=48000,`;
+    filters.push(`[${idx}:a]aresample=48000,${speed}aformat=channel_layouts=stereo,${loop}volume=${level.toFixed(4)}${room ? `,${CAMERA_MIC}` : ""},adelay=${ms}:all=1[fx${k}]`);
+    (room ? camera : mix).push(`[fx${k}]`);
     idx++;
+  }
+  if (camera.length) {
+    // One camera recording: voices and room together through the camera's automatic gain.
+    filters.push(`${camera.join("")}amix=inputs=${camera.length}:normalize=0:duration=longest,${CAMERA_AGC}[cam]`);
+    mix.push("[cam]");
   }
   filters.push(`${mix.join("")}amix=inputs=${mix.length}:duration=first:normalize=0,alimiter=limit=0.95[a]`);
   await ffmpeg([...args, "-filter_complex", filters.join(";"), "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "mixed.mp4"], { cwd: work });

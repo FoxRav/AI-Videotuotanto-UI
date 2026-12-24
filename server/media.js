@@ -22,13 +22,15 @@ export function imageSize(aspect, long = 1440) {
   return { width: r(w), height: r(h) };
 }
 
-export function run(cmd, args, { cwd, timeout = 30 * 60_000 } = {}) {
+/** Runs a program; `binary` keeps stdout as a Buffer (raw frames) instead of text. */
+export function run(cmd, args, { cwd, timeout = 30 * 60_000, binary = false } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, { cwd, windowsHide: true });
     let stderr = "";
     let stdout = "";
+    const chunks = [];
     const timer = setTimeout(() => child.kill("SIGKILL"), timeout);
-    child.stdout.on("data", (d) => (stdout += d));
+    child.stdout.on("data", (d) => (binary ? chunks.push(d) : (stdout += d)));
     child.stderr.on("data", (d) => {
       stderr += d;
       if (stderr.length > 200_000) stderr = stderr.slice(-100_000);
@@ -39,7 +41,7 @@ export function run(cmd, args, { cwd, timeout = 30 * 60_000 } = {}) {
     });
     child.on("close", (code) => {
       clearTimeout(timer);
-      if (code === 0) resolve({ stdout, stderr });
+      if (code === 0) resolve({ stdout: binary ? Buffer.concat(chunks) : stdout, stderr });
       else reject(new Error(`${cmd} päättyi koodilla ${code}: ${stderr.split("\n").filter(Boolean).slice(-4).join(" | ")}`));
     });
   });

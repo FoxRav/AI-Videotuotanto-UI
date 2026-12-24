@@ -154,10 +154,31 @@ export function renderTimeline() {
                     h("a", { href: fileUrl(p.id, e.file), target: "_blank", rel: "noopener" }, "Katso"),
                     h("a", { href: fileUrl(p.id, e.file), download: `${(p.script.title || p.name).replace(/[^\p{L}\p{N} _-]/gu, "")}.mp4` }, "Lataa MP4"),
                     e.srt ? h("a", { href: fileUrl(p.id, e.srt), download: "tekstitys.srt" }, "SRT") : null,
+                    p.publish?.exportId === e.id
+                      ? h("span", { class: "published" }, "julkaistu")
+                      : h(
+                          "button",
+                          {
+                            type: "button",
+                            class: "btn small ghost",
+                            title: "Kopioi tämä vienti projektin julkaisukansioon jaettavaksi (WhatsApp, Facebook)",
+                            onclick: () => start(() => api.publish(p.id, e.id), "Julkaistu julkaisukansioon"),
+                          },
+                          "Julkaise",
+                        ),
                   ]
                 : null,
             ),
           ),
+        )
+      : null,
+    p.derived?.publishPath
+      ? h(
+          "p",
+          { class: "publish-line" },
+          h("span", { class: "muted" }, "Julkaisukansio"),
+          h("code", { class: "mono" }, p.derived.publishPath),
+          h("button", { type: "button", class: "btn small ghost", onclick: () => start(() => api.openPublished(p.id)) }, "Avaa kansio"),
         )
       : null,
   );

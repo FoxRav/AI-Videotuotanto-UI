@@ -12,6 +12,33 @@ tarina + esivalinnat ─► käsikirjoitus (tekstimalli) ─► avainkuvat (kuva
         ─► aikajana ─► MP4 + SRT (ffmpeg)
 ```
 
+## Näin video tehdään
+
+Ohjelma toimii omalla koneella selaimessa. Yksi video on yksi projekti.
+
+1. **Uusi projekti.** Yläpalkista **Uusi projekti**, ja anna videolle nimi.
+2. **Tarina ja esivalinnat.** Kirjoita omin sanoin, mitä videossa tapahtuu, ja valitse tyyli,
+   kesto ja kuvasuhde.
+3. **Viitteet.** Lisää kuvat henkilöistä ja hahmoista **Viitteet**-välilehdelle ja nimeä ne.
+   Kun nimi mainitaan tarinassa, kuva ohjaa kuvien ja videoiden tekoa.
+4. **Käsikirjoitus.** Tekoäly jakaa tarinan kohtauksiksi (mitä näkyy, miten liikkuu, kuka
+   sanoo mitä). Muokkaa vapaasti.
+5. **Ääni ensin.** Tee musiikki ja ääniefektit, äänitä omat repliikit ja anna tekoälyhahmoille
+   äänet. Kuuntele ja hyväksy ääniraita ennen kuvia: kohtausten pituudet asettuvat musiikin
+   mukaan.
+6. **Kohtaus kerrallaan.** Tarkista kohtauksen kehote ja hinta-arvio **Tuotantosuunnitelmasta**,
+   tee avainkuva ja videoklippi, katso tulos ja hyväksy kohtaus ennen seuraavaa. Klipin voi myös
+   tehdä muussa palvelussa ja tuoda kohtaukseen. Musiikki, efektit, hahmojen äänet, huulisynkka
+   ja eräajot kertovat hinnan ja kysyvät luvan ennen ajoa.
+7. **Huulisynkka.** Puhuvissa kohtauksissa puhujan suu liikkuu äänityksen tahdissa, muiden
+   ei.
+8. **Vienti ja julkaisu.** Esikatsele, vie MP4 ja paina **Julkaise**. Valmis video menee
+   projektin omaan kansioon `local-data/julkaisut/`, josta sen voi jakaa (WhatsApp, Facebook).
+
+Tarvitset Node.js:n, ffmpegin ja omat API-avaimet niihin palveluihin, joita käytät (ks.
+[Käynnistys](#käynnistys)). Testitila toimii ilman avaimia ja maksutta, joten koko kulun voi
+kokeilla ensin ilmaiseksi.
+
 ## Käynnistys
 
 Vaatimukset: Node.js 22+ ja ffmpeg (PATH:ssa tai `FFMPEG_PATH`).
@@ -101,12 +128,58 @@ Hahmojen äänet -osion **Omat äänitykset viennissä** -valinta **Studiokäsit
 Bluetooth-kuulokkeiden mikrofoni äänittää vain noin 8 kHz:iin asti; parhaan tuloksen saa
 äänittämällä puhelimen sanelusovelluksella tai USB-mikrofonilla.
 
+### Huulisynkka
+
+Kun kohtauksen klippi on valmis, klipin kohdalla on **Huulisynkka**-painike (kohtauksissa, joissa
+on oma äänityksesi). Sovellus kertoo hinnan ja kysyy luvan. Sitten ElevenLabs piirtää klipin
+henkilön suun ja leuan puhumaan äänityksesi tahdissa; muu kuva ja muut hahmot pysyvät ennallaan.
+Valmis versio valitaan kohtaukseen heti. ElevenLabs-avaimella pitää olla Lipsync-oikeus
+(Developers → API Keys → avaimen oikeudet).
+
+### Nauru, käsikamera ja taustaäänet
+
+- **Nauru:** merkitse omaan äänitykseen naurun kohdat (Tuotantosuunnitelma → repliikki → Nauru (s),
+  esim. `4.2–6.6`). Huulisynkka ei silloin tee naurusta puhetta, ja videoklipin kehote pyytää
+  naurua kehoineen juuri sillä hetkellä.
+- **Käsikamera:** kohtauksen äänitila **Käsikamera tuvassa** saa äänesi kuulostamaan kuvatulta
+  (kameran mikrofoni huoneessa), ei päälle puhutulta selostukselta.
+- **Taustaäänet:** Ääniraidan efektin **Taustaääni**-valinta tekee siitä silmukan, joka soi
+  valittuun kohtaukseen asti ja häipyy reunoilta (esim. Tonttulan tontut → bittiavaruuden humina).
+
 ### Räjähtävä teksti ja loppu
 
 Kohtauskortin **Räjähtävä teksti** piirtää tekstin (rivi kerrallaan), joka kasvaa esiin
 lämpimästä valon välähdyksestä annetulla hetkellä kohtauksen alusta, esimerkiksi ilotulituksen
 poksahdukseen, ja jää näkyviin. Käsikirjoituksen `fadeOut` (sekuntia) tummentaa kuvan ja äänen
 loppuun. Kohtausten pituudet voi antaa sadasosina, jolloin leikkaukset osuvat musiikin iskuille.
+Kun kohtaukseen tuodaan klippi, joka on jo 0,1 s:n tarkkuudella kohtauksen mittainen, kohtaus
+pitää oman pituutensa, eivätkä myöhemmät kohtaukset siirry musiikkiin nähden.
+
+### Julkaisu: WhatsApp ja Facebook
+
+Jokainen video on oma projektinsa (yläpalkin projektivalikko, **Uusi projekti**). Kun vienti
+on hyväksytty, paina viennin vieressä **Julkaise**. Video kopioituu projektin omaan
+julkaisukansioon `local-data/julkaisut/NN-projektin-nimi/` luettavalla nimellä (esim.
+`hyvaa-joulua-2027.mp4`), ja viereen tulee `tiedot.txt`: kesto, koko ja jako-ohjeet.
+Ensimmäinen julkaistu projekti saa numeron 01, seuraava 02. Uusi julkaisu korvaa saman
+projektin aiemman videon, ja kansio pitää numeronsa. **Avaa kansio** avaa sen
+resurssienhallintaan. Sovellus ei lähetä mitään minnekään: jakaminen tehdään itse.
+
+Sama MP4 (H.264 + AAC, 16:9) käy sekä WhatsAppiin että Facebookiin. WhatsApp lähettää
+enintään 100 Mt:n videon videona; puhelimessa kannattaa valita **HD**, tietokoneen
+WhatsApp ei tarjoa sitä. Facebookiin tiedosto ladataan sellaisenaan.
+
+### Ilotulitussanat
+
+`node scripts/firework-words.js tehtävä.json` tekee taustakuvan päälle mykän klipin, jossa
+jokainen raketti räjähtää yhdeksi sanaksi: kipinät lentävät kirjaimiksi ja jäävät taivaalle
+kimaltamaan. Tehtävätiedostossa annetaan taustakuva, sanat, rivit, räjähdyshetket ja värit
+(tarkka muoto tiedoston alussa). `--frame 1.8 kuva.png` piirtää yhden ruudun tarkistettavaksi.
+Klippi tuodaan kohtaukseen tavallisena videona. Pamaukset lisätään ääniraidan efekteiksi samoille
+hetkille.
+
+Ääniraidan efekti voi soittaa toisen efektin valmiin oton (`source`: sen efektin tunnus, ja
+`rate` 0,67–1,5 nopeuttaa tai hidastaa sitä). Se ei maksa mitään, koska uutta ottoa ei tehdä.
 
 ### Viitteet ja muokkaus
 
@@ -132,6 +205,7 @@ loppuun. Kohtausten pituudet voi antaa sadasosina, jolloin leikkaukset osuvat mu
 | xAI Grok (Imagine) | ✓ | ✓ | ✓ | | `XAI_API_KEY` |
 | Google Gemini (Nano Banana, Omni Flash) | ✓ | ✓ | ✓ | | `GEMINI_API_KEY` |
 | Runway (Gen-4.5, Kling, Seedance, Veo…) | | | ✓ | | `RUNWAYML_API_SECRET` |
+| BytePlus ModelArk (Seedance 2.0) | | | ✓ | | `ARK_API_KEY` |
 | Luma Dream Machine | | | ✓ | | `LUMA_API_KEY` |
 | Black Forest Labs FLUX | | ✓ | | | `BFL_API_KEY` |
 | Stability AI | | ✓ | | | `STABILITY_API_KEY` |
@@ -159,6 +233,7 @@ mitä ajettu oikealla avaimella) on [docs/PROJECT.md](docs/PROJECT.md#api-pintoj
 | [server/render.js](server/render.js) | Aikajana → MP4 ffmpegillä |
 | [web/](web/) | Käyttöliittymä (HTML/CSS/JS, ei build-vaihetta) |
 | `local-data/` | Projektit, mediat ja viennit (ei versionhallintaan) |
+| `local-data/julkaisut/` | Jaettavat valmiit videot, kansio per projekti (`01-hyvaa-joulua-2027`, `02-…`) |
 
 ## Kehitys
 

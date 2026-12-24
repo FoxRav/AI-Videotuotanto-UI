@@ -18,6 +18,7 @@ import * as voice from "./voice.js";
 import * as aivoices from "./aivoices.js";
 import { key as providerKey, hasKey } from "./providers/keys.js";
 import { exportVideo, timeline } from "./render.js";
+import { openFolder, publishExport, publishPath } from "./publish.js";
 
 const WEB = path.join(ROOT, "web");
 const TYPES = {
@@ -122,6 +123,7 @@ function view(p) {
       sceneCount: sceneCount(p.presets),
       storyRefs: library.refsIn(`${p.story}\n${p.presets?.extra ?? ""}`, refs).map((r) => r.id),
       sceneRefs,
+      publishPath: publishPath(p),
       timeline: timeline(p).map((t) => ({
         sceneId: t.scene.id,
         seconds: t.scene.seconds,
@@ -229,6 +231,9 @@ const routes = [
     if (!body.provider || !body.model) throw new HttpError(400, "valitse API-pinta ja malli");
     return { item: await fn(m[1], m[2], body) };
   }],
+  ["POST", /^\/api\/projects\/([a-z0-9-]+)\/scenes\/([a-z0-9-]+)\/lipsync$/, async (m, body) => ({
+    item: await jobs.startLipsync(m[1], m[2], { assetId: typeof body.assetId === "string" ? body.assetId : undefined, confirmCost: body.confirmCost === true, focus: body.focus }),
+  })],
   ["POST", /^\/api\/projects\/([a-z0-9-]+)\/scenes\/([a-z0-9-]+)\/select$/, async (m, body) =>
     view(
       await store.update(m[1], (p) => {
@@ -285,6 +290,8 @@ const routes = [
     return { ...r, started: r.started.length };
   }],
   ["POST", /^\/api\/projects\/([a-z0-9-]+)\/export$/, async (m, body) => ({ export: await exportVideo(m[1], body) })],
+  ["POST", /^\/api\/projects\/([a-z0-9-]+)\/exports\/([a-z0-9-]+)\/publish$/, async (m) => ({ publish: await publishExport(m[1], m[2]) })],
+  ["POST", /^\/api\/projects\/([a-z0-9-]+)\/publish\/open$/, async (m) => openFolder(m[1])],
 ];
 
 function hostAllowed(req) {

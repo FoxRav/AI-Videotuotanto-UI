@@ -52,7 +52,8 @@ async function xaiVideo({ model, prompt, image, refs = [], seconds, aspect, audi
   const body = {
     model,
     prompt,
-    duration: clamp(seconds, 1, 15),
+    // Whole seconds only; never shorter than the scene (the export trims the rest).
+    duration: clamp(Math.ceil(Number(seconds) - 0.001), 1, 15),
     aspect_ratio: aspect,
     resolution: "720p",
     generate_audio: Boolean(audio),
@@ -146,6 +147,62 @@ async function runwayVideo({ model, prompt, image, seconds, aspect, onProgress }
   return download("Runway", url);
 }
 
+const ARK_BASE = "https://ark.ap-southeast.bytepluses.com/api/v3";
+const ARK_RATIOS = new Set(["16:9", "4:3", "1:1", "3:4", "9:16", "21:9"]);
+
+/** The request body for a Seedance 2.0 task (exported for tests). */
+export function byteplusBody({ model, prompt, image, seconds, aspect, audio }) {
+  const content = [{ type: "text", text: prompt }];
+  if (image) content.push({ type: "image_url", image_url: { url: toDataUrl(image) }, role: "first_frame" });
+  return {
+    model,
+    content,
+    resolution: "720p",
+    // Seedance 2.0 takes a set ratio for first-frame tasks too; anything else follows the image.
+    ratio: ARK_RATIOS.has(aspect) ? aspect : "adaptive",
+    // Whole seconds 4–15; never shorter than the scene (the export trims the rest).
+    duration: clamp(Math.ceil(Number(seconds) - 0.001), 4, 15),
+    generate_audio: Boolean(audio),
+    watermark: false,
+  };
+}
+
+/** A ModelArk error, with a plain-language hint when a real face was the reason. */
+function arkError(err) {
+  const code = String(err?.code ?? "");
+  const hint = /InputImageSensitiveContent/.test(code)
+    ? " (Seedance ei hyväksy oikean ihmisen kasvoja kuvasta ilman henkilövarmennettua muotokuva-assetia.)"
+    : "";
+  return `${code ? `${code}: ` : ""}${describe(err)}${hint}`;
+}
+
+/** BytePlus ModelArk (Seedance 2.0): create a task, poll it, download the mp4 (URL valid 24 h). */
+async function byteplusVideo(args) {
+  const headers = { Authorization: `Bearer ${key("byteplus")}` };
+  let start;
+  try {
+    start = await request("ModelArk", `${ARK_BASE}/contents/generations/tasks`, { method: "POST", headers, json: byteplusBody(args), timeout: 300_000 });
+  } catch (err) {
+    if (err.body?.error) throw new ProviderError("ModelArk", `HTTP ${err.status} ${arkError(err.body.error)}`, { status: err.status, body: err.body });
+    throw err;
+  }
+  if (!start?.id) throw new ProviderError("ModelArk", "ei tehtävän tunnusta");
+  const url = await poll(
+    "ModelArk",
+    async () => {
+      const t = await request("ModelArk", `${ARK_BASE}/contents/generations/tasks/${encodeURIComponent(start.id)}`, { headers });
+      if (t.status === "succeeded") {
+        if (!t.content?.video_url) throw new ProviderError("ModelArk", "valmis ilman videota");
+        return t.content.video_url;
+      }
+      if (["failed", "cancelled", "expired"].includes(t.status)) throw new ProviderError("ModelArk", t.error ? arkError(t.error) : t.status);
+      return undefined;
+    },
+    { interval: 6000, onTick: args.onProgress },
+  );
+  return download("ModelArk", url);
+}
+
 async function runwayTask(path, body, onProgress) {
   const headers = { Authorization: `Bearer ${key("runway")}`, "X-Runway-Version": "2024-11-06" };
   const base = "https://api.dev.runwayml.com/v1";
@@ -205,13 +262,55 @@ async function falVideo({ model, prompt, image, seconds, aspect }) {
   return download("fal", url);
 }
 
-async function replicateVideo({ model, prompt, image, seconds, aspect }) {
-  const input = { prompt, aspect_ratio: aspect, duration: clamp(seconds, 2, 10) };
-  if (image) {
-    if (model.startsWith("minimax/")) input.first_frame_image = toDataUrl(image);
-    else input.image = toDataUrl(image);
+const GROK_RATIOS = new Set(["16:9", "4:3", "1:1", "9:16", "3:4", "3:2", "2:3"]);
+
+/**
+ * Replicate input for a video model (exported for tests). `imageUrl` is the keyframe as a
+ * data URI or an uploaded file URL. Seconds are whole and never shorter than the scene.
+ */
+export function replicateVideoInput({ model, prompt, imageUrl, seconds, aspect, audio }) {
+  const whole = Math.ceil(Number(seconds) - 0.001);
+  if (model.startsWith("xai/grok-imagine-video")) {
+    // Grok Imagine on Replicate always adds its own audio; the export ignores it unless native audio is on.
+    const input = { prompt, duration: clamp(whole, 1, 15), resolution: "720p", aspect_ratio: GROK_RATIOS.has(aspect) ? aspect : "auto" };
+    if (imageUrl) input.image = imageUrl;
+    return input;
   }
-  const url = await replicateRun(model, input, { timeout: 20 * 60_000 });
+  if (model.startsWith("bytedance/seedance-2")) {
+    const input = {
+      prompt: prompt.slice(0, 4000),
+      duration: clamp(whole, 4, 15),
+      resolution: "720p",
+      aspect_ratio: ARK_RATIOS.has(aspect) ? aspect : "adaptive",
+      generate_audio: Boolean(audio),
+    };
+    if (imageUrl) input.image = imageUrl;
+    return input;
+  }
+  const input = { prompt, aspect_ratio: aspect, duration: clamp(seconds, 2, 10) };
+  if (imageUrl) input[model.startsWith("minimax/") ? "first_frame_image" : "image"] = imageUrl;
+  return input;
+}
+
+/** Replicate takes data URIs under ~1 MB; bigger keyframes go through its file upload. */
+async function replicateImageUrl(image) {
+  if (image.length <= 700_000) return toDataUrl(image);
+  const form = new FormData();
+  const type = mimeOf(image);
+  form.append("content", new Blob([image], { type }), `keyframe.${type.split("/")[1] ?? "bin"}`);
+  const file = await request("Replicate", "https://api.replicate.com/v1/files", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${key("replicate")}` },
+    body: form,
+    timeout: 120_000,
+  });
+  if (!file?.urls?.get) throw new ProviderError("Replicate", "kuvan lataus ei palauttanut osoitetta");
+  return file.urls.get;
+}
+
+async function replicateVideo({ model, prompt, image, seconds, aspect, audio }) {
+  const imageUrl = image ? await replicateImageUrl(image) : null;
+  const url = await replicateRun(model, replicateVideoInput({ model, prompt, imageUrl, seconds, aspect, audio }), { timeout: 20 * 60_000 });
   return download("Replicate", url);
 }
 
@@ -242,6 +341,8 @@ export async function generateVideo(providerId, args) {
       return googleVideo(args);
     case "runway":
       return runwayVideo(args);
+    case "byteplus":
+      return byteplusVideo(args);
     case "luma":
       return lumaVideo(args);
     case "fal":

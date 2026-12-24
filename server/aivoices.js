@@ -90,10 +90,17 @@ export async function colour(input, output, { fx = "none", pan = 0, fitSeconds =
   parts.push(`${voiceIn}aresample=48000,aformat=channel_layouts=mono,${trim},areverse,${trim},areverse,highpass=f=90,${f.chain}[v0]`);
   voiceIn = "[v0]";
   if (fitSeconds) {
-    const d = await probeDuration(input);
-    // Gentle only: speech stretched further sounds wrong. What is left is evened out by
-    // placing the layer so it ends with the lead voice (see `offset`).
-    const ratio = d && fitSeconds ? Math.max(0.75, Math.min(1.33, d / fitSeconds)) : 1;
+    // Measured on the words alone: the raw take's own silences are cut above, so its file
+    // length would leave the layer short and starting late (a chorus a second behind the lead).
+    const words = `${output}.words.wav`;
+    await ffmpeg(["-i", input, "-af", `aresample=48000,aformat=channel_layouts=mono,${trim},areverse,${trim},areverse`, "-c:a", "pcm_f32le", words], { timeout: 120_000 });
+    const d = await probeDuration(words);
+    await fsp.rm(words, { force: true });
+    // A chorus follows the lead's pace, and an engine says a greeting about 1.5 times faster
+    // than a person does: slowed down that far the words still sit in unison with the lead.
+    // Speeding up stays gentle. What is left is evened out by placing the layer so it ends
+    // with the lead voice (see `offset`).
+    const ratio = d && fitSeconds ? Math.max(0.6, Math.min(1.33, d / fitSeconds)) : 1;
     parts.push(`${voiceIn}atempo=${ratio.toFixed(4)}[v1]`);
     voiceIn = "[v1]";
   }
